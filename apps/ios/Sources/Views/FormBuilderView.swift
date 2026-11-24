@@ -1681,7 +1681,7 @@ private struct FormFieldPreview: View {
         case "textarea":
             box(T("Long text answer"), height: 64)
         case "email":
-            box(field.autofill.isEmpty ? "email@example.com" : T("Filled from the account"))
+            box(field.autofill.isEmpty ? "you@email.com" : T("Filled from the account"))
         case "number":
             box(field.numberPlaceholder(numberStyle))
         case "date":

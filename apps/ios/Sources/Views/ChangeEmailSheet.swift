@@ -210,7 +210,7 @@ struct ChangeEmailSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 7) {
                 SectionLabel(T("NEW EMAIL"))
-                TextField("", text: $newEmail, prompt: Text(verbatim: "name@example.com").foregroundColor(NX.mutedFg.opacity(0.6)))
+                TextField("", text: $newEmail, prompt: Text(verbatim: "you@email.com").foregroundColor(NX.mutedFg.opacity(0.6)))
                     .font(NXFont.text(16))
                     .keyboardType(.emailAddress)
                     .textContentType(.emailAddress)

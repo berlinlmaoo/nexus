@@ -6,7 +6,7 @@ import SwiftUI
 // consent checkbox) and at the foot of Settings; the web has the same three places.
 
 enum LegalDocs {
-    static var privacyURL: URL { Config.productionBaseURL.appendingPathComponent("privacy") }
+    static var privacyPolicyURL: URL { Config.productionBaseURL.appendingPathComponent("privacy") }
     static var termsURL: URL { Config.productionBaseURL.appendingPathComponent("terms") }
     /// The Terms version a sign-up agrees to. Sent with /api/auth/register/verify and stored on the account
     /// (User.termsAcceptedAt / termsVersion). Matches TERMS_VERSION on the server and the web.
@@ -17,7 +17,7 @@ enum LegalDocs {
 struct LegalLinksRow: View {
     var body: some View {
         HStack(spacing: 6) {
-            Link(T("Privacy Policy"), destination: LegalDocs.privacyURL)
+            Link(T("Privacy Policy"), destination: LegalDocs.privacyPolicyURL)
                 .accessibilityIdentifier("legal.privacy")
             Text("·").accessibilityHidden(true)
             Link(T("Terms of Service"), destination: LegalDocs.termsURL)
@@ -40,7 +40,7 @@ struct TermsConsentRow: View {
         let terms = T("Terms of Service")
         let privacy = T("Privacy Policy")
         var text = AttributedString(String(format: T("I agree to the %@ and %@"), terms, privacy))
-        for (name, url) in [(terms, LegalDocs.termsURL), (privacy, LegalDocs.privacyURL)] {
+        for (name, url) in [(terms, LegalDocs.termsURL), (privacy, LegalDocs.privacyPolicyURL)] {
             if let range = text.range(of: name) {
                 text[range].link = url
                 text[range].font = NXFont.text(13, .semibold)

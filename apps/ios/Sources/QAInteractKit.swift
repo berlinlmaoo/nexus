@@ -262,7 +262,7 @@ struct LinkInsertSheet: View {
         dismiss()
     }
 
-    /// "example.com" → "https://example.com"; mailto:/tel: kept; anything with a space or nothing → nil.
+    /// "znetworks.id" → "https://znetworks.id"; mailto:/tel: kept; anything with a space or nothing → nil.
     static func normalized(_ raw: String) -> String? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, !s.contains(" ") else { return nil }
