@@ -78,7 +78,7 @@ final class AppLanguage {
          indonesianMacScreens, indonesianMacForms, indonesianMacGideon, indonesianUITour, indonesianRun5, indonesianRun6,
          indonesianLegal, indonesianRun7A, indonesianRun7B, indonesianRun7C, indonesianLegalRequests, indonesianRun9, indonesianRun10,
          indonesianRun11A, indonesianRun11B, indonesianRun11C, indonesianOutletCustom, indonesianSocialMedia, indonesianRun12, indonesianRun13,
-         indonesianRun14NF, indonesianRun14PV, indonesianRun14PP, indonesianRun14OL, indonesianRun15, indonesianRun16, indonesianRun17, indonesianRun18, indonesianRun19, indonesianRun20, indonesianRun21, indonesianGideonRooms, indonesianNextNative, indonesianRev19Oct, indonesianRev2_19Oct, indonesianQARev20Oct, indonesianR21Evidence, indonesianPipelineV8, indonesianFixes22Oct, indonesianVQA25A, indonesianVQA25B, indonesianVQA25C, indonesianVQA25D, indonesianPrint]
+         indonesianRun14NF, indonesianRun14PV, indonesianRun14PP, indonesianRun14OL, indonesianRun15, indonesianRun16, indonesianRun17, indonesianRun18, indonesianRun19, indonesianRun20, indonesianRun21, indonesianGideonRooms, indonesianNextNative, indonesianRev19Oct, indonesianRev2_19Oct, indonesianQARev20Oct, indonesianR21Evidence, indonesianPipelineV8, indonesianFixes22Oct, indonesianVQA25A, indonesianVQA25B, indonesianVQA25C, indonesianVQA25D, indonesianPrint, indonesianCompliance]
     }
 
     /// English → Indonesian. Keys must match the source literal EXACTLY.
@@ -2268,7 +2268,6 @@ final class AppLanguage {
         "Board or List stays on": "Board atau Daftar tetap nyala",
         "Only managers and above can change the tabs.": "Hanya manager ke atas yang bisa mengubah tab.",
         "What is this project for?": "Project ini untuk apa?",
-        "Coming soon": "Segera hadir",
         "Change type": "Ganti tipe",
         "Board, list, calendar and timeline for work with owners and due dates.": "Board, daftar, kalender, dan timeline untuk pekerjaan yang punya PIC dan tenggat.",
         "Revenue, OPEX and profit, month by month.": "Revenue, OPEX, dan profit per bulan.",
@@ -3356,8 +3355,8 @@ final class AppLanguage {
         "Calendar": "Kalender",
         "This calendar is for members of the company": "Kalender ini khusus anggota perusahaan",
         "You are in a personal workspace. Ask a board member or manager to add you to the company's workspace; the Calendar then shows the tasks of everyone there.": "Kamu sedang di workspace pribadi. Minta anggota direksi atau Manager menambahkanmu ke workspace perusahaan; setelah itu Kalender menampilkan task semua orang di sana.",
-        "The Calendar is on its way": "Kalender segera hadir",
-        "It opens for the board and managers first, then for everyone. Your own tasks are still in Tasks.": "Dibuka untuk direksi dan Manager dulu, lalu untuk semua. Task kamu sendiri tetap ada di tab Task.",
+        "The Calendar isn't available for your role": "Kalender tidak tersedia untuk peranmu",
+        "It is open to the board and managers. Your own tasks are in Tasks.": "Kalender dibuka untuk direksi dan Manager. Task kamu sendiri ada di tab Task.",
         "Previous week": "Minggu sebelumnya",
         "Previous month": "Bulan sebelumnya",
         "Next week": "Minggu berikutnya",

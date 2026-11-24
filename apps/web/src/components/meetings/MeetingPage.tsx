@@ -25,7 +25,6 @@ import {
   applyMeeting, clock, deleteMeeting, durationText, etaText, MeetingApiError, meetingKey, patchMeeting, retryMeeting, speakerIndex, speakerLabelsOf, useMeeting,
   type MeetingFull, type Mom, type SpeakerMap, type TaskProposal,
 } from "@/lib/meetings";
-import { BetaBadge } from "./BetaBadge";
 
 type Draft = { title: string; overview: string; mom: Mom; proposals: TaskProposal[] };
 const EMPTY_MOM: Mom = { attendees: [], topics: [], decisions: [], openQuestions: [], actionItems: [] };
@@ -244,7 +243,6 @@ export function MeetingPage({ id }: { id: string }) {
       <div className="mx-auto w-full max-w-[860px] px-4 pt-4 md:px-8 md:pt-8">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Link to="/meetings" className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-muted hover:text-foreground"><GideonMark className="h-3.5 w-3.5" />{t("Meeting notes")}</Link>
-          <BetaBadge />
           <div className="flex-1" />
           {saveState !== "idle" && m.can.edit && (
             <span className="text-xs tabular-nums" aria-live="polite">{saveState === "saving" ? t("Saving…") : saveState === "saved" ? t("Saved") : <button type="button" onClick={() => draft && void flush(draft)} className="font-medium text-destructive hover:underline">{t("Couldn't save. Retry")}</button>}</span>

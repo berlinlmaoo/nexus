@@ -5,8 +5,9 @@ import Foundation
 // "tiap kali buat project tuh ada dikasih pilihan ada Task Project, Finance Dashboard, Content
 // Planner, Pipeline Dashboard" — every project has a type, chosen first in New project. Task Project
 // and, since 9 Oct 2026, Pipeline Dashboard exist (the GM's deal board, PipelineView.swift); Finance
-// Dashboard and Content Planner wait for the owner's references, are shown as coming soon, and the server
-// refuses them too (POST /api/projects → 400 TYPE_COMING_SOON), so nothing half-built can be created.
+// Dashboard and Content Planner wait for the owner's references. They are not offered anywhere in the app
+// (App Store 2.3, 24 Nov 2026: no unfinished features on screen), and the server refuses them too
+// (POST /api/projects → 400 TYPE_COMING_SOON), so nothing half-built can be created.
 // Since 10 Oct 2026 the Finance Dashboard card is the Outlet Sales Dashboard (OutletSalesView.swift).
 //
 // "ada bbrp project yg ga butuh spreadsheets/automation/list" — a project hides the tabs it does not
@@ -26,7 +27,7 @@ enum ProjectKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// Task Project, Pipeline Dashboard (owner, 9 Oct 2026) and Outlet Sales Dashboard (10 Oct 2026) can
-    /// be created; Content Planner is coming soon.
+    /// be created; Content Planner cannot and is never listed (TemplateGallery's `dashboards`).
     var available: Bool { self != .content }
 
     /// The owner's names for them; the same in both languages.

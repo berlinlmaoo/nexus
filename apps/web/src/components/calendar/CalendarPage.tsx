@@ -709,7 +709,7 @@ export function CalendarPage({ search, setSearch }: { search: CalSearch; setSear
   } else if (access === "none") {
     body = <div className="p-4 md:px-8 md:py-6"><EmptyState icon={Lock} title={t("This calendar is for members of the company")} message={t("You are in a personal workspace. Enter your company's workspace code in Settings to join it; the Calendar then shows the tasks of everyone there.")} action={<EmptyAction to="/settings">{t("Enter the workspace code")}</EmptyAction>} /></div>;
   } else if (access === "off") {
-    body = <div className="p-4 md:px-8 md:py-6"><EmptyState icon={CalendarDays} title={t("The Calendar is on its way")} message={t("It opens for the board and managers first, then for everyone. Your own tasks are still in My Tasks.")} action={<EmptyAction to="/my-tasks">{t("Open My Tasks")}</EmptyAction>} /></div>;
+    body = <div className="p-4 md:px-8 md:py-6"><EmptyState icon={CalendarDays} title={t("The Calendar isn't available for your role")} message={t("It is open to the board and managers. Your own tasks are in My Tasks.")} action={<EmptyAction to="/my-tasks">{t("Open My Tasks")}</EmptyAction>} /></div>;
   } else if (firstLoad) {
     body = <SkeletonCalendar compact={lay.gridCompact} />;
   } else {

@@ -519,9 +519,12 @@ struct APIClient {
     /// the person a workspace of their own. The code must be sent AGAIN here — /register only
     /// validated it, it is /verify that acts on it.
     @discardableResult
-    func registerVerify(email: String, code: String, workspaceCode: String?) async throws -> Bool {
+    func registerVerify(email: String, code: String, workspaceCode: String?, termsVersion: String? = nil) async throws -> Bool {
         var body: [String: Any] = ["email": email, "code": code]
         if let workspaceCode, !workspaceCode.isEmpty { body["workspaceCode"] = workspaceCode }
+        // The Terms + Privacy agreement ticked on the form (24 Nov 2026). Optional on the server: older apps
+        // that never send it still sign up.
+        if let termsVersion { body["termsAccepted"] = true; body["termsVersion"] = termsVersion }
         // The 201 body is the new user without its password; nothing in it is needed here, and
         // SuccessResponse decodes any object.
         _ = try await runSignup("/api/auth/register/verify", body: body, decode: SuccessResponse.self)

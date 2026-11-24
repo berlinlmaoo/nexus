@@ -381,7 +381,7 @@ actor ImageLoader {
         let whole = url.absoluteString
         for prefix in ownPrefixes where whole.hasPrefix(prefix) {
             let rest = whole.dropFirst(prefix.count)
-            // The prefix ends at the host, so `https://nexus.znetworks.id.example.com/x` starts
+            // The prefix ends at the host, so `https://nexus.znetworks.id.attacker.net/x` starts
             // with it too. Only a path boundary makes this ours. An empty remainder — a nil project
             // icon concatenated onto the base URL, which several screens really do build — fails
             // the same test, and it is not an identity for anything anyway.

@@ -226,6 +226,10 @@ struct LoginView: View {
                 .disabled(auth.isBusy)
                 .padding(.top, 22)
 
+                // App Store 5.1.1: the policies reachable before signing in (24 Nov 2026).
+                LegalLinksRow()
+                    .padding(.top, 14)
+
             }
             .padding(.horizontal, 30)
             .padding(.vertical, 40)

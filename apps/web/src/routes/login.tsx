@@ -7,6 +7,7 @@ import { celebrate } from "@/components/Celebration";
 import { ApiError, nexusApi } from "@/lib/nexus-api";
 import { passkeysSupported, signInWithPasskey } from "@/lib/passkey";
 import { useLang } from "@/lib/lang";
+import { LegalLinks } from "@/components/LegalLinks";
 
 export const Route = createFileRoute("/login")({ component: LoginPage });
 
@@ -255,6 +256,8 @@ function LoginPage() {
 
         <div className="mt-10 text-center">
           <p className="text-sm text-muted-foreground">{lang.t("New here?")} <a href="/register" className="text-primary font-bold hover:underline underline-offset-4 decoration-2 decoration-primary/30 transition-all ml-1">{lang.t("Request access")}</a></p>
+          {/* App Store 5.1.1: the policies reachable before signing in (24 Nov 2026). */}
+          <LegalLinks className="mt-4" />
         </div>
 
       </div>

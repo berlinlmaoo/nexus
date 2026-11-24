@@ -525,8 +525,8 @@ struct CalendarView: View {
                        actionTitle: T("Enter the workspace code"), actionIcon: "key",
                        action: { router.go(.settings) })
         } else if access == "off" {
-            EmptyState(icon: "calendar", title: T("The Calendar is on its way"),
-                       subtitle: T("It opens for the board and managers first, then for everyone. Your own tasks are still in Tasks."))
+            EmptyState(icon: "calendar", title: T("The Calendar isn't available for your role"),
+                       subtitle: T("It is open to the board and managers. Your own tasks are in Tasks."))
         } else if loading && items == nil {
             // Shapes only, so VoiceOver found nothing but the title and Filters on a cold start: one
             // element that says what is happening (impeccable re-audit, 7 Oct 2026).

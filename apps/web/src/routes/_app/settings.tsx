@@ -19,6 +19,7 @@ import { ActiveSessions } from "@/components/settings/ActiveSessions";
 import { formatPhone } from "@/lib/phone-format";
 import { GideonMemorySection } from "@/components/settings/GideonMemorySection";
 import { PrintLogSection } from "@/components/settings/PrintLogSection";
+import { LegalLinks } from "@/components/LegalLinks";
 import { useWebAppConfig } from "@/lib/meetings";
 import { web017On } from "@/lib/web-launch";
 
@@ -98,9 +99,8 @@ function Settings() {
           {active === "mcp" && <McpTokensSection />}
           {active === "print-log" && <PrintLogSection />}
           {!["profile","members","notifications","security","appearance","gideon-memory","mcp","print-log"].includes(active) && (
-            <div className="rounded-xl border border-border bg-card p-8 shadow-soft text-center text-muted-foreground text-sm">
-              {t("Coming soon.")}
-            </div>
+            // An unknown ?section= (an old or mistyped link) shows Profile, never an empty placeholder.
+            <ProfileSection />
           )}
         </div>
       </div>
@@ -447,6 +447,8 @@ function ProfileSection() {
       <JoinWorkspaceSection />
       {/* The password card lives under Security only (UI tour run 14, R14-WM-23: it was on both tabs). */}
       <DeleteAccountSection />
+      {/* Privacy Policy · Terms of Service, as at the foot of the iOS Settings (App Store 5.1.1, 24 Nov 2026). */}
+      <LegalLinks />
     </div>
   );
 }

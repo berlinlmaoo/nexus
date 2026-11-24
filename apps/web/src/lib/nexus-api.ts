@@ -3450,7 +3450,8 @@ export const nexusApi = {
   // --- Self-registration (OTP email verification) ---
   register: (payload: { name: string; email: string; password: string; workspaceCode?: string }) =>
     apiFetch<{ ok?: boolean; email?: string; expiresInSeconds?: number; resendCooldownSeconds?: number }>("/api/auth/register", { method: "POST", body: JSON.stringify(payload) }),
-  verifyRegister: (payload: { email: string; code: string; workspaceCode?: string }) =>
+  // termsAccepted/termsVersion: the sign-up consent box (24 Nov 2026); optional on the server for older clients.
+  verifyRegister: (payload: { email: string; code: string; workspaceCode?: string; termsAccepted?: boolean; termsVersion?: string }) =>
     apiFetch<{ id?: string; email?: string; name?: string }>("/api/auth/register/verify", { method: "POST", body: JSON.stringify(payload) }),
   resendRegisterOtp: (email: string) =>
     apiFetch<{ ok?: boolean }>("/api/auth/register/resend", { method: "POST", body: JSON.stringify({ email }) }),

@@ -782,7 +782,7 @@ struct ProjectDetailView: View {
             // Ask GIDEON about this project: a new chat scoped to it (web header, 12 Oct 2026).
             AskGideonButton(context: GideonContext(projectId: projectId, projectName: displayName), labelled: labelled)
             if RemoteConfig.shared.meetingNotesEnabled {
-                Menu { Button { showMeetings = true } label: { Label(T("Meeting notes") + " · " + T("Beta"), systemImage: "mic") } } label: { Image(systemName: "ellipsis").frame(width: 36, height: 36) }.accessibilityLabel(T("Project actions"))
+                Menu { Button { showMeetings = true } label: { Label(T("Meeting notes"), systemImage: "mic") } } label: { Image(systemName: "ellipsis").frame(width: 36, height: 36) }.accessibilityLabel(T("Project actions"))
             }
             ProjectHeaderButton(title: T("Project settings"), icon: "slider.horizontal.3", labelled: labelled) { if !cover.isCovered { showSettings = true } }
                 .keyboardShortcut(",", modifiers: .command)

@@ -1,7 +1,6 @@
 /** English → Indonesian for the audit translation pass (12 Oct 2026), area: shell. Keys must be unique across all id-*.ts files. ID terms: "task", "project", "bagian" (section). */
 export const ID_I18N_SHELL: Record<string, string> = {
   "Your profile, security, notifications and workspace preferences.": "Profil, keamanan, notifikasi, dan preferensi workspace kamu.",
-  "Coming soon.": "Segera hadir.",
   "Workspace not found": "Workspace tidak ditemukan",
   "You need to be signed in to manage members.": "Kamu perlu masuk dulu untuk mengelola anggota.",
   "Invite member": "Undang anggota",

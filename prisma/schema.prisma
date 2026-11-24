@@ -26,6 +26,11 @@ model User {
   /// "en" | "id": the interface language this person last used on the web (notification-text.ts). Null =
   /// unknown → English. Stored notification text and pushes are written in it.
   uiLanguage      String?
+  /// Sign-up consent (App Store 5.1.1, owner 24 Nov 2026): when this person ticked "I agree to the Terms of Service
+  /// and Privacy Policy", and which Terms version (src/lib/terms.ts TERMS_VERSION). Null = signed up before the box
+  /// existed, from an app that does not send it, or created by an invite / admin.
+  termsAcceptedAt DateTime?
+  termsVersion    String?
   /// Passkeys registered from this person's devices. Additive: password sign-in stays, because a
   /// lost device must not become a lost account.
   passkeys       Passkey[]

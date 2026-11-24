@@ -30,6 +30,9 @@ struct SignUpView: View {
     /// When the server will accept another code request for this address. One clock for both
     /// Continue and Resend, because the server checks the same `resendAvailableAt` for both.
     @State private var cooldownUntil: Date?
+    /// "I agree to the Terms of Service and Privacy Policy" (App Store 5.1.1, owner 24 Nov 2026). Continue stays
+    /// off until it is ticked; the agreement is recorded on the account at /verify.
+    @State private var agreedToTerms = false
     @State private var busy = false
     @State private var error: String?
     @State private var info: String?
@@ -133,9 +136,13 @@ struct SignUpView: View {
                     .padding(.leading, 4)
             }
 
+            TermsConsentRow(agreed: $agreedToTerms, disabled: busy)
+
             if let error { errorBox(error) }
 
             cooldownButton(idle: T("Continue"), busyLabel: T("Sending code…"), action: submitDetails)
+                .disabled(!agreedToTerms)
+                .opacity(agreedToTerms ? 1 : 0.6)
                 .padding(.top, 8)
         }
     }
@@ -241,6 +248,8 @@ struct SignUpView: View {
         }
         if password.utf16.count < 8 { return T("Password must be at least 8 characters.") }
         if password.utf16.count > 128 { return T("Password can be 128 characters at most.") }
+        // The keyboard's Go key reaches here without the (disabled) Continue button.
+        if !agreedToTerms { return T("Tick the box to agree to the Terms of Service and Privacy Policy first.") }
         return nil
     }
 
@@ -285,7 +294,8 @@ struct SignUpView: View {
             busy = true
             defer { busy = false }
             do {
-                try await APIClient.shared.registerVerify(email: sentTo, code: otp, workspaceCode: trimmedCode)
+                try await APIClient.shared.registerVerify(email: sentTo, code: otp, workspaceCode: trimmedCode,
+                                                          termsVersion: agreedToTerms ? LegalDocs.termsVersion : nil)
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription ?? T("Wrong or expired code.")
                 return

@@ -5,7 +5,6 @@ import { PageHeader } from "@/components/PageHeader";
 import { PageBody } from "@/components/PageLayout";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadError } from "@/components/LoadError";
-import { BetaBadge } from "@/components/meetings/BetaBadge";
 import { NewMeetingDialog } from "@/components/meetings/NewMeetingDialog";
 import { MeetingStatusChip } from "@/components/meetings/MeetingPage";
 import { useLang } from "@/lib/lang";
@@ -32,7 +31,6 @@ function MeetingsPage() {
       <PageHeader
         title={t("Meeting notes")}
         subtitle={t("GIDEON turns a meeting recording into an overview, minutes and tasks.")}
-        icon={<BetaBadge className="self-center" />}
         actions={newButton}
       />
       <PageBody>

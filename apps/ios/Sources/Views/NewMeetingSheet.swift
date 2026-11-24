@@ -117,7 +117,7 @@ struct NewMeetingSheet: View {
                     if created == nil {
                         ToolbarItem(placement: .cancellationAction) { Button(T("Cancel")) { if recorder.recording || recorder.paused { confirmClose = true } else { recorder.cancelPreparation(); dismiss() } } }
                     }
-                    ToolbarItem(placement: .principal) { HStack(spacing: 6) { Text(T("Meeting notes")).font(NXFont.text(16, .semibold)); MeetingBetaBadge() } }
+                    ToolbarItem(placement: .principal) { Text(T("Meeting notes")).font(NXFont.text(16, .semibold)) }
                 }
                 .safeAreaInset(edge: .bottom) {
                     if created == nil && RemoteConfig.shared.meetingNotesEnabled { recordingActions }

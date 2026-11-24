@@ -5,6 +5,7 @@ import nexusLogo from "@/assets/nexus-logo.png";
 import { celebrate } from "@/components/Celebration";
 import { ApiError, nexusApi } from "@/lib/nexus-api";
 import { useLang } from "@/lib/lang";
+import { TermsConsent, TERMS_VERSION } from "@/components/LegalLinks";
 
 // `?code=` prefills the workspace code, so a company can hand out one link instead of a code
 // people have to retype: /register?code=A1B2C3D4E5F6.
@@ -35,6 +36,9 @@ function RegisterPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
+  // "I agree to the Terms of Service and Privacy Policy" (App Store 5.1.1, owner 24 Nov 2026): Continue stays off
+  // until it is ticked; the agreement is recorded on the account at /verify.
+  const [agreed, setAgreed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -48,6 +52,10 @@ function RegisterPage() {
     setError(null);
     if (!name.trim() || !email.trim() || password.length < 8) {
       setError(t("Fill in your name, email, and a password of at least 8 characters."));
+      return;
+    }
+    if (!agreed) {
+      setError(t("Tick the box to agree to the Terms of Service and Privacy Policy first."));
       return;
     }
     setLoading(true);
@@ -71,7 +79,7 @@ function RegisterPage() {
     }
     setLoading(true);
     try {
-      await nexusApi.verifyRegister({ email: email.trim(), code: code.trim(), workspaceCode: workspaceCode.trim() || undefined });
+      await nexusApi.verifyRegister({ email: email.trim(), code: code.trim(), workspaceCode: workspaceCode.trim() || undefined, ...(agreed ? { termsAccepted: true, termsVersion: TERMS_VERSION } : {}) });
       const res = await nexusApi.login(email.trim(), password, "/dashboard").catch(() => ({ ok: false } as { ok: boolean }));
       celebrate(t("Account created. Welcome to NEXUS!"));
       setTimeout(() => navigate({ to: res.ok ? "/dashboard" : "/login" }), 300);
@@ -127,6 +135,8 @@ function RegisterPage() {
               <p className="ml-1 text-xs text-muted-foreground">{t("From your company, to join its workspace. Leave empty to start your own.")}</p>
             </div>
 
+            <TermsConsent checked={agreed} onChange={setAgreed} disabled={loading} />
+
             {error && (
               <div className="rounded-2xl border border-red-100 bg-red-50 px-4 py-3 text-sm font-semibold text-red-600">
                 {error}
@@ -138,7 +148,7 @@ function RegisterPage() {
               </div>
             )}
 
-            <button type="submit" disabled={loading} className="group flex w-full items-center justify-center gap-2 rounded-2xl bg-primary py-4 font-bold text-primary-foreground shadow-xl shadow-primary/25 transition-all active:scale-[0.98] disabled:opacity-70">
+            <button type="submit" disabled={loading || !agreed} className="group flex w-full items-center justify-center gap-2 rounded-2xl bg-primary py-4 font-bold text-primary-foreground shadow-xl shadow-primary/25 transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50">
               {loading ? <><Loader2 className="h-4 w-4 animate-spin" /> {t("Sending code…")}</> : <>{t("Continue")} <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" /></>}
             </button>
           </form>

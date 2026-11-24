@@ -1177,7 +1177,7 @@ struct GideonPanel: View {
         Menu {
             if RemoteConfig.shared.meetingNotesEnabled {
                 Button { showNewMeeting = true } label: {
-                    Label { Text(T("Meeting recording") + " · " + T("Beta")); Text(T("Minutes and tasks from a recording")) } icon: { Image(systemName: "mic") }
+                    Label { Text(T("Meeting recording")); Text(T("Minutes and tasks from a recording")) } icon: { Image(systemName: "mic") }
                 }
             }
             Button { showPhotoPicker = true } label: { Label(T("Add a photo"), systemImage: "photo") }

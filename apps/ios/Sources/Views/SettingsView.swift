@@ -198,6 +198,8 @@ struct SettingsView: View {
             VStack(spacing: 8) {
                 RealtimeStatusLine()
                 Text("NEXUS by Z Networks").font(NXFont.text(11)).foregroundStyle(NX.mutedFg.opacity(0.7))
+                // Privacy Policy · Terms of Service (App Store 5.1.1, 24 Nov 2026).
+                LegalLinksRow()
             }
             Spacer(minLength: 0)
         }

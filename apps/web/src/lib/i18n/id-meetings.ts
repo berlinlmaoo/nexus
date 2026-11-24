@@ -27,7 +27,6 @@ export const ID_MEETINGS: Record<string, string> = {
   "Audio": "Audio",
   "Automatic transcript — names and words can be misheard.": "Transkrip otomatis — nama dan kata bisa salah dengar.",
   "Best for Indonesian mixed with English": "Paling pas untuk bahasa Indonesia campur Inggris",
-  "Beta": "Beta",
   "Choose a project": "Pilih project",
   "Choose a project above: the tasks and the minutes go there, and only its members can be assigned.": "Pilih project di atas: task dan notulen masuk ke sana, dan hanya anggotanya yang bisa ditugaskan.",
   "Choose a project first": "Pilih project dulu",

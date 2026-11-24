@@ -479,8 +479,10 @@ enum NotificationTarget: Hashable {
             if let id = Self.queryValue("id", in: path) { self = .complaint(id) } else { self = .screen(.tickets) }
         case "settings":                self = .screen(.settings)
         // print_done / print_failed (18 Nov 2026): `/print?job=<id>` opens the Print screen, whose recent
-        // prints list that job.
-        case "print":                   self = .screen(.printing)
+        // prints list that job. Print is web-only (owner, 24 Nov 2026): while it is off the row stays untappable.
+        case "print":
+            guard RemoteConfig.mobilePrinting else { return nil }
+            self = .screen(.printing)
         case "admin":
             if Self.queryValue("tab", in: path) == "gideon", Self.queryValue("gideon", in: path) == "performance" { self = .gideonPerformance }
             else { self = .screen(.admin) }

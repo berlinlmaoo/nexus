@@ -12,7 +12,6 @@ import { cn } from "@/lib/utils";
 import {
   clock, createMeeting, etaText, isMeetingAudio, MeetingApiError, MEETING_AUDIO_ACCEPT, readDuration, uploadMeetingAudio, useMeeting, useWebAppConfig, type Meeting, type MeetingLanguage,
 } from "@/lib/meetings";
-import { BetaBadge } from "./BetaBadge";
 import { formatCount } from "@/lib/number-format";
 
 /**
@@ -106,7 +105,7 @@ export function NewMeetingDialog({ open, onOpenChange, projectId: initialProject
       <Dialog open={open} onOpenChange={close}>
         <DialogContent className="max-w-lg grid-cols-[minmax(0,1fr)]">
           <DialogHeader className="text-left">
-            <DialogTitle className="flex items-center gap-2">{t("Meeting notes")}<BetaBadge /></DialogTitle>
+            <DialogTitle className="flex items-center gap-2">{t("Meeting notes")}</DialogTitle>
             <DialogDescription className="truncate">{(sent?.title || title.trim() || file?.name) ?? ""}</DialogDescription>
           </DialogHeader>
           {sent ? <LiveSteps id={sent.id} initial={sent} bytes={file?.size ?? sent.audio.bytes} /> : <Steps meeting={null} progress={progress} bytes={file?.size ?? 0} />}
@@ -136,7 +135,7 @@ export function NewMeetingDialog({ open, onOpenChange, projectId: initialProject
           "Automatic (ID + EN)" fits beside its label now the dialog keeps a margin (visual QA 24 Oct). */}
       <DialogContent className="max-w-lg grid-cols-[minmax(0,1fr)] max-sm:p-4">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">{t("Meeting notes")}<BetaBadge /></DialogTitle>
+          <DialogTitle className="flex items-center gap-2">{t("Meeting notes")}</DialogTitle>
           <DialogDescription className="sr-only">{t("GIDEON turns a recording into an overview, minutes and tasks. Nothing is added to the project until you check it and press Apply.")}</DialogDescription>
         </DialogHeader>
 

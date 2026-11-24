@@ -61,7 +61,6 @@ export const ID_PROJECTS: Record<string, string> = {
   "Proof upload failed.": "Upload bukti gagal.",
   // New project: the type picker
   "What is this project for?": "Project ini untuk apa?",
-  "Coming soon": "Segera hadir",
   "Change type": "Ganti tipe",
   "Board, list, calendar and timeline for work with owners and due dates.": "Board, daftar, kalender, dan timeline untuk pekerjaan yang punya PIC dan tenggat.",
   "Revenue, OPEX and profit, month by month.": "Revenue, OPEX, dan profit per bulan.",
@@ -70,7 +69,7 @@ export const ID_PROJECTS: Record<string, string> = {
   // Refusals from /api/projects, by code
   "Board or List has to stay on — at least one way to see the tasks.": "Board atau Daftar harus tetap nyala — minimal satu cara untuk melihat task.",
   "That tab can't be changed here. Refresh the page and try again.": "Tab itu tidak bisa diubah di sini. Muat ulang halaman lalu coba lagi.",
-  "That project type is coming soon. For now you can create a Task Project, a Pipeline Dashboard, an Outlet Sales Dashboard or a Social Media Report.": "Tipe project itu segera hadir. Untuk sekarang kamu bisa membuat Task Project, Pipeline Dashboard, Outlet Sales Dashboard, atau Laporan Media Sosial.",
+  "That project type can't be created. You can create a Task Project, a Pipeline Dashboard, an Outlet Sales Dashboard or a Social Media Report.": "Tipe project itu tidak bisa dibuat. Kamu bisa membuat Task Project, Pipeline Dashboard, Outlet Sales Dashboard, atau Laporan Media Sosial.",
   // The Projects page: projects are called projects (owner, 9 Oct 2026 — "kok masih new mission?").
   // Since 12 Oct 2026 the pages are plainly "Projects" and "My Tasks".
   "New project": "Project baru",

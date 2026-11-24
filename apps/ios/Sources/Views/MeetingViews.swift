@@ -1,9 +1,6 @@
 import SwiftUI
 import AVKit
 
-struct MeetingBetaBadge: View {
-    var body: some View { Text(T("Beta").uppercased()).font(NXFont.text(10, .semibold)).foregroundStyle(NX.violetText).padding(.horizontal, 7).padding(.vertical, 3).background(NX.violet.opacity(0.08), in: Capsule()).accessibilityLabel(T("Beta")) }
-}
 enum MeetingLabels {
     static func status(_ status: String) -> String { T(["UPLOADING":"Uploading", "QUEUED":"Queued", "TRANSCRIBING":"Transcribing", "SUMMARIZING":"Writing minutes", "READY":"Ready to review", "APPLYING":"Applying…", "APPLIED":"Applied", "FAILED":"Failed"][status] ?? status) }
     static func clock(_ seconds: Double) -> String { let n = max(0, Int(seconds)); return String(format: n >= 3600 ? "%d:%02d:%02d" : "%d:%02d", n >= 3600 ? n / 3600 : n / 60, n >= 3600 ? n / 60 % 60 : n % 60, n % 60) }
@@ -79,7 +76,7 @@ struct MeetingListView: View {
         .refreshable { await load() }
         .accessibilityIdentifier("meetings.list")
     }
-    private var heading: some View { HStack { Text(T("Meeting notes")).font(NXFont.display(28, .bold)); MeetingBetaBadge() } }
+    private var heading: some View { Text(T("Meeting notes")).font(NXFont.display(28, .bold)) }
     private var newButton: some View { Button { showNew = true } label: { Label(T("New meeting notes"), systemImage: "plus") }.buttonStyle(.nxPrimary) }
     private var disabled: some View { EmptyState(icon: "mic.slash", title: T("Meeting notes is unavailable right now."), subtitle: T("Try again later.")) }
     private func load() async {
@@ -148,7 +145,7 @@ struct MeetingDetailView: View {
     private func content(_ meeting: MeetingNote) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack { Text(T("Meeting notes")).font(NXFont.text(12)).foregroundStyle(NX.mutedFg); MeetingBetaBadge(); Spacer(); Text(store.saving ? T("Saving…") : store.hasUnsaved ? T("Unsaved changes") : T("Saved")).font(NXFont.text(11)).foregroundStyle(NX.mutedFg) }
+                HStack { Text(T("Meeting notes")).font(NXFont.text(12)).foregroundStyle(NX.mutedFg); Spacer(); Text(store.saving ? T("Saving…") : store.hasUnsaved ? T("Unsaved changes") : T("Saved")).font(NXFont.text(11)).foregroundStyle(NX.mutedFg) }
                 TextField(T("Title"), text: Binding(get: { store.meeting?.title ?? "" }, set: { title in store.change(["title":title]) { $0.title = title } }), axis: .vertical).font(NXFont.display(28, .bold)).textFieldStyle(.plain).disabled(!meeting.can.edit).accessibilityIdentifier("meetings.title")
                 properties(meeting)
                 if let failure = store.failure { HStack { Text(failure).font(NXFont.text(12)).foregroundStyle(NX.danger); Spacer(); if store.hasUnsaved { Button(T("Try again")) { Task { _ = await store.flush() } } } } }

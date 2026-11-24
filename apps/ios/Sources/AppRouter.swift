@@ -469,6 +469,8 @@ final class AppRouter {
             }
         }
         guard let screen = NXScreen(rawValue: name) else { return }
+        // `nexus://print`: Print is web-only (owner, 24 Nov 2026), so no screen while it is off.
+        if screen == .printing && !RemoteConfig.shared.printingEnabled { return }
         go(screen)
     }
 

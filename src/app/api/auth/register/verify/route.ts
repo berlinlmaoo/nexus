@@ -14,6 +14,7 @@ import {
   isOtpExpired,
 } from "@/lib/auth-otp"
 import { randomUUID } from "crypto"
+import { termsConsentFrom } from "@/lib/terms"
 
 export async function POST(request: NextRequest) {
   try {
@@ -114,12 +115,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "That workspace code is not valid." }, { status: 400 })
     }
 
+    // The consent box (24 Nov 2026). Recorded when the client sends it; an app or page from before the box
+    // sends nothing and still signs up (the server is never stricter than the oldest client in use).
+    const consent = termsConsentFrom(body)
+
     const { user } = await prisma.$transaction(async (tx) => {
       const createdUser = await tx.user.create({
         data: {
           name: pendingVerification.name!,
           email,
           password: pendingVerification.passwordHash!,
+          ...(consent ? { termsAcceptedAt: consent.at, termsVersion: consent.version } : {}),
         },
       })
 
@@ -171,7 +177,7 @@ export async function POST(request: NextRequest) {
       entityName: user.name,
       userId: user.id,
       request,
-      metadata: { via: "signup_otp" },
+      metadata: { via: "signup_otp", termsVersion: consent?.version ?? null },
     })
 
     const { password: _pw, ...userWithoutPassword } = user

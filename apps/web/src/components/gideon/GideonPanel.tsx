@@ -41,7 +41,6 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { LoadError } from "@/components/LoadError";
-import { BetaBadge } from "@/components/meetings/BetaBadge";
 import { NewMeetingDialog } from "@/components/meetings/NewMeetingDialog";
 import { TIER_REASON, useGideonTiers, useMeetingNotesEnabled, useWeb017Launch } from "@/lib/meetings";
 import {
@@ -797,12 +796,12 @@ export function GideonPanel({ onClose, context, onClearContext, wide, onToggleWi
                   { icon: ImagePlus, label: t("Upload a photo"), hint: t("Screenshots and pictures"), run: () => imageInput.current?.click() },
                   { icon: Paperclip, label: t("Upload a file"), hint: t("PDF, Word, Excel or text"), run: () => fileInput.current?.click() },
                   { icon: AtSign, label: t("Mention a page, task or project"), hint: t("Give GIDEON context from NEXUS"), run: () => window.setTimeout(startMention, 0) },
-                  ...(meetingsOn ? [{ icon: Mic, label: t("Meeting recording"), hint: t("Minutes and tasks from a recording"), run: () => setMeetingOpen(true), beta: true }] : []),
-                ] as Array<{ icon: typeof Mic; label: string; hint: string; run: () => void; beta?: boolean }>).map(({ icon: Icon, label, hint, run, beta }) => (
+                  ...(meetingsOn ? [{ icon: Mic, label: t("Meeting recording"), hint: t("Minutes and tasks from a recording"), run: () => setMeetingOpen(true) }] : []),
+                ] as Array<{ icon: typeof Mic; label: string; hint: string; run: () => void }>).map(({ icon: Icon, label, hint, run }) => (
                   <DropdownMenuItem key={label} onSelect={run} className="items-start gap-3 rounded-lg px-2.5 py-2">
                     <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground"><Icon className="h-4 w-4" /></span>
                     <span className="min-w-0">
-                      <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium"><span className="truncate">{label}</span>{beta && <BetaBadge />}</span>
+                      <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium"><span className="truncate">{label}</span></span>
                       <span className="block truncate text-xs text-muted-foreground">{hint}</span>
                     </span>
                   </DropdownMenuItem>

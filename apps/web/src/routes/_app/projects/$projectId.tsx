@@ -21,7 +21,6 @@ import { celebrate } from "@/components/Celebration";
 import { ApiError, fmtDate, isTransientError, memberLevelOf, nexusApi, retryTransient, statusLabel, type ProjectAccessLevel, type CreateTaskPayload, type NexusCustomField, type NexusDoc, type NexusProject, type NexusProjectView, type NexusTask, type NexusTaskStatus } from "@/lib/nexus-api";
 import { TaskBulkProvider, useTaskBulk } from "@/components/tasks/task-bulk";
 import { GideonMark } from "@/components/gideon/GideonMark";
-import { BetaBadge } from "@/components/meetings/BetaBadge";
 import { useMeetingNotesEnabled } from "@/lib/meetings";
 import { Mic as MeetingMic } from "lucide-react";
 import { openGideon } from "@/lib/gideon";
@@ -809,7 +808,7 @@ function ProjectDetail() {
             {/* Ask GIDEON about this project (12 Oct 2026): opens the chat with the project as context. */}
             {/* Phone: icon-only, so title + actions fit one row (audit 12 Oct 2026). */}
             {data && <Button size="sm" variant="ghost" aria-label={tr("Ask GIDEON")} className={cn("max-sm:w-8 max-sm:min-w-8 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11 pointer-coarse:max-sm:min-w-11", NARROW_ICON)} onClick={() => openGideon({ projectId: data.id, projectName: data.name }, { newChat: true })}><GideonMark className="h-3.5 w-3.5" /><span className="max-sm:hidden @max-xl/phrow:hidden">{tr("Ask GIDEON")}</span></Button>}
-            {data && meetingsOn && data.viewerAccessLevel !== "VIEW" && data.viewerAccessLevel !== "COMMENT" && <Button size="sm" variant="ghost" aria-label={`${tr("Meeting notes")} (${tr("Beta")})`} className={cn("max-md:hidden", NARROW_ICON)} onPointerEnter={() => void import("@/components/meetings/NewMeetingDialog")} onClick={() => setMeetingOpen(true)}><MeetingMic className="h-3.5 w-3.5" /><span className="contents @max-xl/phrow:hidden">{tr("Meeting notes")}<BetaBadge /></span></Button>}
+            {data && meetingsOn && data.viewerAccessLevel !== "VIEW" && data.viewerAccessLevel !== "COMMENT" && <Button size="sm" variant="ghost" aria-label={tr("Meeting notes")} className={cn("max-md:hidden", NARROW_ICON)} onPointerEnter={() => void import("@/components/meetings/NewMeetingDialog")} onClick={() => setMeetingOpen(true)}><MeetingMic className="h-3.5 w-3.5" /><span className="contents @max-xl/phrow:hidden">{tr("Meeting notes")}</span></Button>}
             {data && <motion.div layoutId={TUNE_MORPH_ID} style={{ borderRadius: 24 }} className="inline-block">
               <Button size="sm" variant="ghost" aria-label={tr("Project settings")} className={cn("max-sm:w-8 max-sm:min-w-8 max-sm:px-0 pointer-coarse:h-11 pointer-coarse:max-sm:w-11 pointer-coarse:max-sm:min-w-11", NARROW_ICON)} onPointerEnter={() => void import("@/components/projects/ProjectSettingsDrawer")} onClick={() => setSettingsOpen(true)}><Settings2 className="h-3.5 w-3.5" /><span className="max-sm:hidden @max-xl/phrow:hidden">{tr("Project settings")}</span></Button>
             </motion.div>}
@@ -2932,10 +2931,6 @@ function ProjectChat({ projectId, members }: { projectId: string; members?: Nexu
       </div>
     </div>
   );
-}
-
-function ComingSoon({ title, message }: { title: string; message: string }) {
-  return <div className="p-8"><Empty title={title} message={message} /></div>;
 }
 
 function Empty({ title, message }: { title: string; message: string }) {

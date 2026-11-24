@@ -129,7 +129,7 @@ struct CalendarView: View {
         if let blocked {
             Text(blocked == "none"
                  ? wt("This calendar is for members of the company.", "Kalender ini khusus anggota perusahaan.")
-                 : wt("The Calendar is on its way.", "Kalender segera hadir."))
+                 : wt("The Calendar isn't available for your role.", "Kalender tidak tersedia untuk peranmu."))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         } else if let ix {

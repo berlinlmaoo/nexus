@@ -157,8 +157,8 @@ struct ProjectsView: View {
                 Group {
                     switch which {
                     case .newProject:
-                        // The type picker (Task Project, Outlet Sales Dashboard, Pipeline Dashboard; Content
-                        // Planner coming soon) is CreateProjectSheet's first step — the only way in.
+                        // The type picker (Task Project, Outlet Sales Dashboard, Social Media Report, Pipeline
+                        // Dashboard) is CreateProjectSheet's first step — the only way in.
                         CreateProjectSheet(workspaceId: workspaceId ?? "", onOpenProject: { openBoard = $0 }) { await load() }
                     case .newProjectIn(let f):
                         CreateProjectSheet(workspaceId: workspaceId ?? "", onOpenProject: { openBoard = $0 }, folder: f) { await load() }

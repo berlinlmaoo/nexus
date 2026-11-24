@@ -82,7 +82,7 @@ export function projectSettingsErrorText(code: unknown): string | null {
     case "MEMBER_NOT_IN_WORKSPACE":
       return "Someone you picked isn't in this workspace any more. Refresh and pick again.";
     case "TYPE_COMING_SOON":
-      return "That project type is coming soon. For now you can create a Task Project, a Pipeline Dashboard, an Outlet Sales Dashboard or a Social Media Report.";
+      return "That project type can't be created. You can create a Task Project, a Pipeline Dashboard, an Outlet Sales Dashboard or a Social Media Report.";
     // The company's one pipeline (owner/GM, 9 Oct 2026). PIPELINE_EXISTS opens the board when the answer
     // names it; without a projectId the person is not one of its members (owner, 9 Oct 2026 evening:
     // the board's lead adds people, like any project).
