@@ -1034,6 +1034,9 @@ struct DashboardView: View {
                         .foregroundStyle(NX.mutedFg)
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .background(NX.muted, in: Capsule())
+                        // A 44 pt hit area around the drawn capsule, which is ~32 x 26 pt when only the icon shows.
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(T("Mark all"))
