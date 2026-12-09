@@ -98,7 +98,27 @@ export async function POST(request: NextRequest) {
 
     const hashedPassword = await bcrypt.hash(validation.data.password, 12)
 
-    await prisma.$transaction(async (tx) => {
+    const claimed = await prisma.$transaction(async (tx) => {
+      // Claim the code exactly once, here, against the row as it is now: still unused, unexpired,
+      // under the attempt limit, and the same code that was checked above. A second request with
+      // the same code, or one racing a password change that ended the code, claims nothing.
+      const claim = await tx.emailOtpVerification.updateMany({
+        where: {
+          id: pendingVerification.id,
+          consumedAt: null,
+          codeHash,
+          expiresAt: { gt: new Date() },
+          attempts: { lt: OTP_MAX_VERIFY_ATTEMPTS },
+        },
+        data: {
+          consumedAt: new Date(),
+          userId: user.id,
+          passwordHash: null,
+          name: null,
+        },
+      })
+      if (claim.count !== 1) return false
+
       await tx.user.update({
         where: { id: user.id },
         // Ends every session issued with a sessionVersion (lib/session-version.ts): whoever had the
@@ -109,22 +129,14 @@ export async function POST(request: NextRequest) {
       // OAuth, refresh tokens included), pending OAuth codes, and passkeys. A reset revokes them all,
       // same list as offboarding (lib/offboarding.ts).
       await revokeNonPasswordCredentials(tx, user.id)
-
-      await tx.emailOtpVerification.update({
-        where: {
-          email_purpose: {
-            email,
-            purpose: OtpPurpose.PASSWORD_RESET,
-          },
-        },
-        data: {
-          consumedAt: new Date(),
-          userId: user.id,
-          passwordHash: null,
-          name: null,
-        },
-      })
+      return true
     })
+    if (!claimed) {
+      return NextResponse.json(
+        { error: "No active password reset session found. Request a new code to continue." },
+        { status: 404 }
+      )
+    }
     await markSessionsEnded(user.id)
 
     await logAudit({

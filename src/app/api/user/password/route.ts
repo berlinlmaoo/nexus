@@ -7,8 +7,8 @@ import bcrypt from 'bcryptjs'
 import { logAudit } from '@/lib/audit'
 import { isWebClientTag } from '@/lib/session-version'
 import { reissueSessionCookie } from '@/lib/session-issue'
-import { markSessionsEnded } from '@/lib/user-sessions'
-import { revokeNonPasswordCredentials } from '@/lib/credential-revocation'
+import { markSessionsEnded, readSessionToken, revokeOtherSessions, sessionKeyOf } from '@/lib/user-sessions'
+import { invalidatePasswordResetOtps, revokeNonPasswordCredentials } from '@/lib/credential-revocation'
 
 export async function POST(req: NextRequest) {
   try {
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { password: true },
+      select: { password: true, email: true },
     })
 
     if (!user?.password) {
@@ -43,12 +43,16 @@ export async function POST(req: NextRequest) {
     // From the web, a password change also ends every OTHER session (lib/session-version.ts) and hands
     // this browser a fresh cookie at the new version, so the person who changed it stays signed in.
     // From the app, no bump: no iOS build (0.1.4–0.1.6) reads a new token out of this response, so a
-    // bump would sign out the very person who just changed their password. A password reset always
-    // bumps.
+    // bump would sign out the very person who just changed their password. Instead every other
+    // session is revoked by its key (lib/user-sessions.ts) and the app's own session is kept. A
+    // password reset always bumps.
     const fromWeb = isWebClientTag(req.headers.get('x-nexus-client'))
+    const ownSessionKey = fromWeb ? null : sessionKeyOf(await readSessionToken(req))
+    if (!fromWeb && !ownSessionKey) console.error('password change: caller session key unreadable, other sessions not revoked')
     // MCP tokens and passkeys can be created by any signed-in session without the password, so a
-    // password change revokes them too (lib/credential-revocation.ts). The session making this
-    // change is not one of them and keeps working.
+    // password change revokes them too (lib/credential-revocation.ts), and reset codes sent before it
+    // stop working. All in the transaction that holds the User row, so a credential being issued at
+    // the same moment is either revoked here or refused (lib/credential-state.ts).
     const userId = session.user.id
     const updated = await prisma.$transaction(async (tx) => {
       const u = await tx.user.update({
@@ -57,10 +61,12 @@ export async function POST(req: NextRequest) {
         select: { id: true, name: true, email: true, avatar: true, sessionVersion: true },
       })
       await revokeNonPasswordCredentials(tx, userId)
+      await invalidatePasswordResetOtps(tx, user.email)
+      if (ownSessionKey) await revokeOtherSessions(userId, ownSessionKey, tx)
       return u
     })
 
-    logAudit({ action: "update", entityType: "user_password", entityId: session.user.id, userId: session.user.id, request: req, metadata: { otherSessionsEnded: fromWeb } })
+    logAudit({ action: "update", entityType: "user_password", entityId: session.user.id, userId: session.user.id, request: req, metadata: { otherSessionsEnded: fromWeb || Boolean(ownSessionKey) } })
 
     const res = NextResponse.json({ success: true, message: 'Password updated successfully' })
     if (fromWeb) {

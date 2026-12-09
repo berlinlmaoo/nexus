@@ -1,4 +1,5 @@
-import type { Prisma } from "@/generated/prisma/client"
+import { OtpPurpose, type Prisma } from "@/generated/prisma/client"
+import { canonicalOtpEmail } from "@/lib/auth-otp"
 
 /**
  * Revokes every credential a signed-in session can create without the password: MCP tokens
@@ -12,4 +13,15 @@ export async function revokeNonPasswordCredentials(tx: Prisma.TransactionClient,
   const passkeys = await tx.passkey.deleteMany({ where: { userId } })
   await tx.passkeyChallenge.deleteMany({ where: { userId } })
   return { apiTokens: apiTokens.count, passkeys: passkeys.count }
+}
+
+/**
+ * Ends every password-reset code still outstanding for this address, so a code sent before the
+ * password was changed cannot be used to set it again afterwards.
+ */
+export async function invalidatePasswordResetOtps(tx: Prisma.TransactionClient, email: string) {
+  await tx.emailOtpVerification.updateMany({
+    where: { email: canonicalOtpEmail(email), purpose: OtpPurpose.PASSWORD_RESET, consumedAt: null },
+    data: { consumedAt: new Date() },
+  })
 }

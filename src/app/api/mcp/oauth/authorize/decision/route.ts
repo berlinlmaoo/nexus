@@ -3,6 +3,8 @@ export const dynamic = "force-dynamic"
 import { NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { auth } from "@/lib/auth"
+import { readSessionToken } from "@/lib/user-sessions"
+import { assertSessionStillValid, CredentialStateChanged, readCredentialState } from "@/lib/credential-state"
 import { logAudit } from "@/lib/audit"
 import { checkRateLimitByKey, rateLimitResponse } from "@/lib/rate-limit"
 import { generateAuthCode, isRegisteredRedirectUri, buildRedirect, AUTH_CODE_TTL_MS, grantedScopes, MCP_RESOURCE } from "@/lib/mcp-oauth"
@@ -13,6 +15,10 @@ import { generateAuthCode, isRegisteredRedirectUri, buildRedirect, AUTH_CODE_TTL
 export async function POST(request: NextRequest) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: "login_required" }, { status: 401 })
+  // Re-checked under lock when the code is written (lib/credential-state.ts).
+  const sessionToken = await readSessionToken(request)
+  const credentialState = await readCredentialState(session.user.id)
+  const userId = session.user.id
 
   const rl = checkRateLimitByKey("oauth_decision", session.user.id, { limit: 20, windowSeconds: 60 })
   if (!rl.allowed) return rateLimitResponse(rl.resetAt)
@@ -58,19 +64,27 @@ export async function POST(request: NextRequest) {
   }
 
   const { code, codeHash } = generateAuthCode()
-  await prisma.oAuthAuthCode.create({
-    data: {
-      codeHash,
-      clientId: client.id,
-      userId: session.user.id,
-      redirectUri,
-      codeChallenge,
-      codeChallengeMethod: "S256",
-      scopes,
-      resource,
-      expiresAt: new Date(Date.now() + AUTH_CODE_TTL_MS),
-    },
-  })
+  try {
+    await prisma.$transaction(async (tx) => {
+      await assertSessionStillValid(tx, userId, credentialState, sessionToken)
+      await tx.oAuthAuthCode.create({
+        data: {
+          codeHash,
+          clientId: client.id,
+          userId,
+          redirectUri,
+          codeChallenge,
+          codeChallengeMethod: "S256",
+          scopes,
+          resource,
+          expiresAt: new Date(Date.now() + AUTH_CODE_TTL_MS),
+        },
+      })
+    })
+  } catch (e) {
+    if (e instanceof CredentialStateChanged) return NextResponse.json({ error: "login_required" }, { status: 401 })
+    throw e
+  }
 
   try {
     await logAudit({ action: "create", entityType: "oauth_authorization", entityId: client.id, entityName: client.clientName, userId: session.user.id, request, metadata: { via: "mcp-oauth", scopes } })

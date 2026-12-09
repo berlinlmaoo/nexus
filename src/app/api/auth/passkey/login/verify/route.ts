@@ -10,7 +10,8 @@ import { DEACTIVATED_ACCOUNT_MESSAGE } from "@/lib/credentials-auth"
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 import { getSessionCookieName, shouldUseSecureAuthCookies } from "@/lib/session-cookie"
-import { currentSessionVersion, newSessionId } from "@/lib/session-issue"
+import { newSessionId } from "@/lib/session-issue"
+import { lockCredentialState, sameCredentialState } from "@/lib/credential-state"
 
 /**
  * Step 2: verify the signature and issue exactly the session `app-login` issues, so every existing
@@ -28,7 +29,9 @@ export async function POST(request: NextRequest) {
 
   const passkey = await prisma.passkey.findUnique({
     where: { credentialId: assertion.id },
-    include: { user: { select: { id: true, name: true, email: true, avatar: true, deactivatedAt: true } } },
+    // The credential state is read with the passkey: the session issued below carries this
+    // sessionVersion, and the state is re-checked under lock before it is (lib/credential-state.ts).
+    include: { user: { select: { id: true, name: true, email: true, avatar: true, deactivatedAt: true, sessionVersion: true, password: true, sessionsCutoffAt: true } } },
   })
   // Same answer whether the credential is unknown or the signature is wrong: distinguishing them
   // would let someone probe which passkeys exist.
@@ -65,10 +68,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "AccountDeactivated", message: DEACTIVATED_ACCOUNT_MESSAGE }, { status: 401 })
   }
 
-  await prisma.passkey.update({
-    where: { id: passkey.id },
-    data: { counter: BigInt(nextCounter), lastUsedAt: new Date() },
+  // A password reset or change that landed while the signature was being checked deleted this
+  // passkey or changed the account's state: no session from it then.
+  const stillValid = await prisma.$transaction(async (tx) => {
+    const now = await lockCredentialState(tx, passkey.user.id)
+    if (!sameCredentialState(passkey.user, now)) return false
+    const touched = await tx.passkey.updateMany({
+      where: { id: passkey.id },
+      data: { counter: BigInt(nextCounter), lastUsedAt: new Date() },
+    })
+    return touched.count === 1
   })
+  if (!stillValid) return reject()
 
   const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET
   if (!secret) return NextResponse.json({ ok: false, error: "Configuration" }, { status: 500 })
@@ -85,7 +96,7 @@ export async function POST(request: NextRequest) {
       name: passkey.user.name,
       email: passkey.user.email,
       picture: passkey.user.avatar,
-      sessionVersion: await currentSessionVersion(passkey.user.id),
+      sessionVersion: passkey.user.sessionVersion,
       sid,
     },
   })
