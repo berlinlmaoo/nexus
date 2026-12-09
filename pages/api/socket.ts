@@ -11,6 +11,7 @@ import { checkProjectAccess } from "@/lib/rbac"
 import prisma from "@/lib/prisma"
 import { isDeletedAccountEmail } from "@/lib/account-deletion"
 import { sessionVersionRejects } from "@/lib/session-version"
+import { forgetSessionKeys, sessionKeyOf, sessionRejected } from "@/lib/user-sessions"
 import { conversationMemberAccess } from "@/lib/chat-access"
 import { resolveAuditAccess } from "@/lib/audit-query"
 import { isOrgBodPlus, ORG_WORKSPACE_ID } from "@/lib/org"
@@ -462,7 +463,7 @@ export function initializeSocketServer(
       // leftover JWT must not be allowed back into those rooms.
       const owner = await prisma.user.findUnique({
         where: { id: token.id as string },
-        select: { email: true, sessionVersion: true, deactivatedAt: true, name: true, avatar: true },
+        select: { email: true, sessionVersion: true, deactivatedAt: true, sessionsCutoffAt: true, name: true, avatar: true },
       })
       if (!owner || isDeletedAccountEmail(owner.email)) return next(new Error("Invalid session"))
       // Offboarded (lib/offboarding.ts): out of the company, so out of its chat rooms too.
@@ -470,6 +471,19 @@ export function initializeSocketServer(
       // Revoked (password reset, a password set by a BoD, a change from the web): the same rule as the
       // jwt callback in lib/auth.ts. A token without the field — issued before revocation existed — stays valid.
       if (sessionVersionRejects(token.sessionVersion, owner.sessionVersion)) return next(new Error("Invalid session"))
+      // This one session signed out (logout, Settings > Active sessions, "sign out other sessions"): the same
+      // rule as the jwt callback, so a token every HTTP call refuses is refused here too.
+      const handshakeHeaders = {
+        get(name: string): string | null {
+          const v = socket.handshake.headers[name.toLowerCase()]
+          return (Array.isArray(v) ? v[0] : v) ?? null
+        },
+      }
+      if (await sessionRejected(token, token.id as string, owner.sessionsCutoffAt, handshakeHeaders)) {
+        return next(new Error("Invalid session"))
+      }
+      // Which session this socket belongs to, so a later sign-out can close it (SESSIONS_ENDED below).
+      socket.data.sessionKey = sessionKeyOf(token)
 
       socket.data.userId = token.id as string
       // The database's name over the token's (a rename shows at once), and the photo, which the token
@@ -687,6 +701,23 @@ export function initializeSocketServer(
 
   eventBus.on(BUS_EVENTS.ACCESS_CHANGED, (data: { projectId: string | null; userIds: string[] | null }) => {
     onAccessChanged(data?.projectId ?? null, Array.isArray(data?.userIds) ? data.userIds : null)
+  })
+
+  // Sessions signed out (lib/user-sessions.ts endLiveSockets): close their sockets' transport. The client
+  // reconnects on its own and passes the handshake again: a session still valid (the browser that just
+  // changed its password holds a fresh cookie) is let back in, a signed-out one is refused there.
+  eventBus.on(BUS_EVENTS.SESSIONS_ENDED, (data: { userId?: string; sids?: string[]; exceptSid?: string | null }) => {
+    if (!data?.userId) return
+    const sids = Array.isArray(data.sids) ? new Set(data.sids) : null
+    if (sids) forgetSessionKeys([...sids])
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.data.userId !== data.userId) continue
+      const key = socket.data.sessionKey as string | null | undefined
+      const ended = sids ? key != null && sids.has(key) : !(data.exceptSid && key === data.exceptSid)
+      if (!ended) continue
+      log.info("session signed out: socket closed", { userId: data.userId })
+      socket.conn.close()
+    }
   })
 
   // A form's builder content changed (live co-editing, lib/form-coedit-server.ts): to its editors' room.

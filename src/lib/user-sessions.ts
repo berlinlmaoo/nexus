@@ -4,6 +4,7 @@ import { getSessionCookieName } from "@/lib/session-cookie"
 import { createLogger } from "@/lib/logger"
 import { clientIpFromHeaders } from "@/lib/client-ip"
 import { normalizeTokenUserId } from '@/lib/legacy-ids'
+import { eventBus, BUS_EVENTS } from "@/lib/event-bus"
 
 /**
  * The session list behind Settings → Security → Active sessions (12 Oct 2026).
@@ -163,6 +164,29 @@ export async function sessionRejected(
 }
 
 /**
+ * A socket is authenticated once, at its handshake (pages/api/socket.ts): tell the socket server, in every
+ * process (lib/realtime-bridge.ts), to close the live sockets of sessions that were just signed out, so
+ * they have to pass the handshake again. `sids`: those sessions; `exceptSid`: every session of the user
+ * but that one (null = all of them). Never throws.
+ */
+export function endLiveSockets(userId: string, scope: { sids: string[] } | { exceptSid: string | null }): void {
+  try {
+    eventBus.emit(BUS_EVENTS.SESSIONS_ENDED, { userId, ...scope })
+  } catch (e) {
+    log.error("end live sockets failed", { userId, error: String(e) })
+  }
+}
+
+/**
+ * Drop this process's cached "live" answers for these keys, so the next check reads the database. For a
+ * revocation made by the other process (its SESSIONS_ENDED arrives over the bridge): without it a socket
+ * closed here could reconnect on a "live" answer up to RECHECK_MS old.
+ */
+export function forgetSessionKeys(keys: string[]): void {
+  for (const k of keys) if (cache.get(k)?.revoked === false) cache.delete(k)
+}
+
+/**
  * Sign these sessions out: the rows are marked revoked (they leave the list) and each key goes into
  * RevokedSession, which the jwt callback also honours. Takes effect in this process at once.
  */
@@ -177,6 +201,7 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
     skipDuplicates: true,
   })
   for (const k of keys) remember(k, { revoked: true, checkedAt: now, touchedAt: now })
+  endLiveSockets(userId, { sids: keys })
   // Housekeeping: revocations past their token's expiry mean nothing.
   await prisma.revokedSession.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }).catch(() => null)
   return result.count
@@ -192,7 +217,10 @@ export async function revokeOtherSessions(userId: string, keepKey: string | null
     select: { token: true },
   })
   await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: new Date() } })
-  return revokeSessionKeys(userId, rows.map((r) => r.token))
+  const revoked = await revokeSessionKeys(userId, rows.map((r) => r.token))
+  // Also a socket whose session has no row (its handshake could not record one).
+  endLiveSockets(userId, { exceptSid: keepKey })
+  return revoked
 }
 
 /**
@@ -208,6 +236,7 @@ export async function markSessionsEnded(userId: string, keepKey?: string | null)
   } catch (e) {
     log.error("mark sessions ended failed", { userId, error: String(e) })
   }
+  endLiveSockets(userId, { exceptSid: keepKey ?? null })
 }
 
 /** The caller's own session token, decoded from the session cookie (web and apps send the same cookie). */

@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { decode } from "next-auth/jwt"
 import prisma from "@/lib/prisma"
 import { getSessionCookieName } from "@/lib/session-cookie"
-import { revokeSessionKeys, sessionKeyOf } from "@/lib/user-sessions"
+import { endLiveSockets, revokeSessionKeys, sessionKeyOf } from "@/lib/user-sessions"
 
 /**
  * POST /api/auth/app-logout — ends THIS session on the server (security audit, 29 Sep 2026). Called by
@@ -37,6 +37,7 @@ export async function POST(req: NextRequest) {
       await revokeSessionKeys(userId, [key])
     } else {
       await prisma.user.update({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } })
+      endLiveSockets(userId, { exceptSid: null })
     }
   } catch (e) {
     console.error("[app-logout] revoke failed", e)

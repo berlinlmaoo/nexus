@@ -133,6 +133,12 @@ export const BUS_EVENTS = {
    * { id, kind } to the reporter's `user:<id>` + every BoD/OAA of its workspace (19 Oct 2026). lib/complaint-realtime.ts.
    */
   COMPLAINT_CHANGED: "complaint-changed",
+  /**
+   * Sessions of this user were signed out (logout, Settings > Active sessions, a sessionVersion bump):
+   * { userId, sids } ends the sockets of those sessions, { userId, exceptSid } every socket of the user but
+   * that session's. Server-side only (pages/api/socket.ts); nothing is sent to clients. lib/user-sessions.ts.
+   */
+  SESSIONS_ENDED: "sessions-ended",
 } as const
 
 // Every named event crosses processes (lib/realtime-bridge.ts).
