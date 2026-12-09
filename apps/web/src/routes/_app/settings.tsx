@@ -584,7 +584,10 @@ function PasswordSection() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [repeat, setRepeat] = useState("");
-  const change = useMutation({ mutationFn: () => nexusApi.changePassword(current, next), onSuccess: () => { setCurrent(""); setNext(""); setRepeat(""); } });
+  const qc = useQueryClient();
+  // A password change revokes the account's passkeys and MCP tokens on the server: refetch both lists
+  // so the removed ones disappear here too.
+  const change = useMutation({ mutationFn: () => nexusApi.changePassword(current, next), onSuccess: () => { setCurrent(""); setNext(""); setRepeat(""); qc.invalidateQueries({ queryKey: ["nexus", "passkeys"] }); qc.invalidateQueries({ queryKey: ["nexus", "mcp-tokens"] }); } });
   // Three fields like the app (UI tour run 10, WD-3): the new password typed twice. The server takes 8
   // characters at least; the button allowed 6 and the server then refused it.
   const tooShort = next.length > 0 && next.length < 8;
