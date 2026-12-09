@@ -124,6 +124,12 @@ export async function applyTaskUpdate({
   const primaryProjectId = existing.taskList.projectId
   const isLinkedProjectContext = effectiveProjectId !== primaryProjectId
 
+  // Edit access is checked in the project context the client names, so that context must be one the task
+  // actually lives in: its own project or a linked placement. Checked before any write or side effect.
+  if (isLinkedProjectContext && !existing.taskProjects.some((tp) => tp.projectId === effectiveProjectId)) {
+    return NextResponse.json({ error: "Task is not linked to the selected project" }, { status: 404 })
+  }
+
   // Sections that stand for a status (project templates, owner 12 Oct 2026; TaskList.taskStatus). In
   // the task's own project only, never through a linked placement, and only when the request does not
   // say both things itself:
