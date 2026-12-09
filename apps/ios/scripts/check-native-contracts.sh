@@ -17,6 +17,8 @@ swiftc Sources/GideonTaskModels.swift Tests/GideonTasks/main.swift -o "$NATIVE_C
 "$NATIVE_CHECK_TMP/gideon-tasks"
 swiftc Sources/GideonCreditModels.swift Tests/GideonCredits/Stub.swift Tests/GideonCredits/main.swift -o "$NATIVE_CHECK_TMP/credits"
 "$NATIVE_CHECK_TMP/credits"
+swiftc Sources/WorkspaceInvitations.swift Tests/WorkspaceInvitations/main.swift -o "$NATIVE_CHECK_TMP/invitations"
+"$NATIVE_CHECK_TMP/invitations"
 swiftc Sources/ChatSystemText.swift Sources/MessagesModels.swift Sources/ChatAttachment.swift Tests/ChatSystemText/Stub.swift Tests/ChatSystemText/main.swift -o "$NATIVE_CHECK_TMP/chat"
 "$NATIVE_CHECK_TMP/chat"
 swiftc Sources/AppDateLocale.swift Sources/NativeRefusal.swift Sources/LocalizationRun21.swift Tests/GideonCredits/Stub.swift Tests/NativeRefusal/main.swift -o "$NATIVE_CHECK_TMP/refusals"

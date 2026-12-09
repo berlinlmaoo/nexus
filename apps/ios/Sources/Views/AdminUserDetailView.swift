@@ -25,6 +25,8 @@ struct AdminUserDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var busy = false
     @State private var problem: String?
+    /// Someone outside this workspace is only invited to it, not added to the team (owner, 9 Dec 2026).
+    @State private var invitedNotice: String?
 
     @State private var accountTarget: AccountEditTarget?
     @State private var approverTarget: ApproverPickTarget?
@@ -132,14 +134,14 @@ struct AdminUserDetailView: View {
                     teams: allTeams.filter { $0.canManage == true && !t.already.contains($0.id) },
                     onPick: { teamId in
                         addTeamFor = nil
-                        Task { await run { _ = try await APIClient.shared.teamAddMember(teamId: teamId, userId: t.userId) } }
+                        Task { await run { invitedNotice = teamInvitedNotice(try await APIClient.shared.teamAddMember(teamId: teamId, userId: t.userId)) } }
                     },
                     onCreate: { name in
                         addTeamFor = nil
                         Task {
                             await run {
                                 let team = try await APIClient.shared.teamCreate(name: name)
-                                _ = try await APIClient.shared.teamAddMember(teamId: team.id, userId: t.userId)
+                                invitedNotice = teamInvitedNotice(try await APIClient.shared.teamAddMember(teamId: team.id, userId: t.userId))
                             }
                         }
                     }
@@ -178,6 +180,7 @@ struct AdminUserDetailView: View {
             }
             Button(T("Cancel"), role: .cancel) { projectLeave = nil }
         } }
+        .invitationNotice($invitedNotice)
         .alert("\(T("Delete account")) \"\(member.displayName)\"?", isPresented: $confirmDelete) {
             Button(T("Delete permanently"), role: .destructive) {
                 Task {

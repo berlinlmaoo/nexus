@@ -213,6 +213,8 @@ struct SettingsView: View {
             webProfileCard
             if PresenceStore.shared.enabled { SetPresenceRow(onOpen: { showPresence = true }).nexusCard() }
             PrintLogEntryRow()
+            // A workspace invitation waiting for you (owner, 9 Dec 2026).
+            WorkspaceInvitesBanner()
             JoinWorkspaceCard()
             // The danger zone last (decision 26 of run 20, Mac R20-M-08): Sign out, then Delete account.
             webLogoutCard
@@ -233,6 +235,8 @@ struct SettingsView: View {
             }.accessibilityIdentifier("memory.entry").nexusCard()
             PrintLogEntryRow()
             if PresenceStore.shared.enabled { SetPresenceRow(onOpen: { showPresence = true }).nexusCard() }
+            // A workspace invitation waiting for you (owner, 9 Dec 2026).
+            WorkspaceInvitesBanner()
             JoinWorkspaceCard()
             // Password is in Security only, with passkeys and sessions (UI tour run 14, N-08).
             accountSection

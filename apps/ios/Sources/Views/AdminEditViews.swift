@@ -296,6 +296,9 @@ struct AdminUsersSection: View {
     @State private var openUser: String?
     @State private var showChart = false
     @State private var joining: Set<String> = []
+    /// What "Add" did: an existing account is only invited and joins after accepting, or why it failed.
+    @State private var joinNotice: String?
+    @State private var joinError: String?
     /// People who were offboarded (left the company): no membership any more, so the roster above
     /// never lists them. From GET /api/admin/users; empty on a server from before offboarding.
     @State private var leftUsers: [AdminUser] = []
@@ -477,6 +480,9 @@ struct AdminUsersSection: View {
         .fullScreenCover(isPresented: $showChart) {
             ApprovalChartView(members: members, workspaceId: workspaceId ?? "") { await load() }
         }
+        // "Add" on someone outside the workspace now only invites them (owner, 9 Dec 2026): say so.
+        .invitationNotice($joinNotice)
+        .invitationNotice($joinError, title: T("Couldn't add them"))
         // Reinstate is a decision with consequences the person may not expect, so it is confirmed,
         // and the confirmation says what does NOT come back.
         .alert(
@@ -613,7 +619,17 @@ struct AdminUsersSection: View {
     private func join(_ r: WorkspaceRoster.Registered, _ wsId: String) async {
         joining.insert(r.id)
         defer { joining.remove(r.id) }
-        try? await APIClient.shared.inviteWorkspaceMember(email: r.email, role: "STAFF", workspaceId: wsId, absorbPersonalWorkspace: true)
+        // absorbPersonalWorkspace stays: the server keeps it as a hint the invitee decides on.
+        do {
+            let res = try await APIClient.shared.inviteWorkspaceMember(email: r.email, role: "STAFF", workspaceId: wsId, absorbPersonalWorkspace: true)
+            if WorkspaceInvitationRules.isPending(res.status) {
+                var text = T("{name} invited as Staff, joins after accepting").replacingOccurrences(of: "{name}", with: r.displayName)
+                if res.emailSent == false { text += "\n\n" + T("The invitation is saved. Ask them to open NEXUS to accept it.") }
+                joinNotice = text
+            }
+        } catch {
+            joinError = (error as? LocalizedError)?.errorDescription ?? T("Try again.")
+        }
         await load()
     }
     private func load() async {
