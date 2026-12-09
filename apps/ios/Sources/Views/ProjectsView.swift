@@ -73,8 +73,24 @@ struct ProjectsView: View {
     private var byFolder: [String: [Project]] {
         Dictionary(grouping: visibleProjects.filter { $0.folderId != nil }) { $0.folderId! }
     }
+    /// A status filter is on. The folder tree then shows only where the matching projects are, so the
+    /// summary's "0 of 63" is not contradicted by folders still counting their unfiltered contents.
+    private var filterActive: Bool { statusFilter != "all" }
+    /// With a filter on: the folders holding a matching project, directly or in a subfolder. nil = all.
+    private var shownFolderIds: Set<String>? {
+        guard filterActive else { return nil }
+        let parentOf = Dictionary(folders.map { ($0.id, $0.parentFolderId) }, uniquingKeysWith: { first, _ in first })
+        var out: Set<String> = []
+        for p in visibleProjects {
+            var cursor = p.folderId
+            while let id = cursor, parentOf[id] != nil, out.insert(id).inserted { cursor = parentOf[id] ?? nil }
+        }
+        return out
+    }
     private var rootFolders: [ProjectFolder] {
-        folders.filter { $0.parentFolderId == nil }.sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
+        let shown = shownFolderIds
+        return folders.filter { $0.parentFolderId == nil && (shown?.contains($0.id) ?? true) }
+            .sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
     }
     private var ungrouped: [Project] {
         let folderIds = Set(folders.map(\.id))
@@ -274,12 +290,19 @@ struct ProjectsView: View {
                                         statusOptions: Self.statusOptions, sortOptions: Self.sortOptions)
                     let folderTree = tree
                     let rowActions = actions
+                    let shown = shownFolderIds
+                    if filterActive && visibleProjects.isEmpty {
+                        EmptyState(icon: "line.3.horizontal.decrease.circle", title: T("No project matches that"),
+                                   subtitle: T("None of your projects has this status."),
+                                   actionTitle: T("Show all projects"), actionIcon: nil) { statusFilter = "all" }
+                    }
                     ForEach(rootFolders) { f in
-                        FolderNode(folder: f, depth: 0, tree: folderTree, projectsByFolder: byFolder,
+                        FolderNode(folder: f, depth: 0, tree: folderTree, projectsByFolder: byFolder, shownFolderIds: shown,
                                    tallies: tallies, collapsed: $collapsed, actions: rowActions)
                     }
-                    // Only worth a target once there are folders to take things out of.
-                    if !folders.isEmpty {
+                    // Only worth a target once there are folders to take things out of; under a filter,
+                    // only when a matching project has no folder.
+                    if !folders.isEmpty && !(filterActive && ungrouped.isEmpty) {
                         UnfiledDropZone(isEmpty: ungrouped.isEmpty, count: ungrouped.count,
                                         isExpanded: !collapsed.contains(UnfiledDropZone.collapseKey),
                                         onToggle: {
@@ -808,6 +831,8 @@ struct FolderNode: View {
     let depth: Int
     let tree: FolderTree
     let projectsByFolder: [String: [Project]]
+    /// The folders a status filter leaves on screen (nil = no filter, all of them).
+    var shownFolderIds: Set<String>? = nil
     let tallies: [String: ProjectTally]
     @Binding var collapsed: Set<String>
     let actions: ProjectsActions
@@ -815,7 +840,7 @@ struct FolderNode: View {
 
     private var allFolders: [ProjectFolder] { tree.folders }
     private var subFolders: [ProjectFolder] {
-        allFolders.filter { $0.parentFolderId == folder.id }.sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
+        allFolders.filter { $0.parentFolderId == folder.id && (shownFolderIds?.contains($0.id) ?? true) }.sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
     }
     private var directProjects: [Project] { projectsByFolder[folder.id] ?? [] }
     private var isExpanded: Bool { !collapsed.contains(folder.id) }
@@ -879,7 +904,7 @@ struct FolderNode: View {
             if isExpanded {
                 ForEach(subFolders) { sub in
                     FolderNode(folder: sub, depth: depth + 1, tree: tree, projectsByFolder: projectsByFolder,
-                               tallies: tallies, collapsed: $collapsed, actions: actions)
+                               shownFolderIds: shownFolderIds, tallies: tallies, collapsed: $collapsed, actions: actions)
                 }
                 ProjectLinkGroup(projects: directProjects, tree: tree, tallies: tallies, actions: actions)
                 if directProjects.isEmpty && subFolders.isEmpty {
@@ -962,6 +987,10 @@ struct CreateFolderSheet: View {
                                 .nxSoftField(radius: 12)
                         }
                         field(T("ICON")) {
+                            // Its own sideways scroll: the photo tile and eight emoji are ~430 pt, wider than a
+                            // phone. Laid out as a plain row they widened the whole form past the sheet, which
+                            // the scroll view then centred, cutting off the left edge of every field.
+                            ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 Button { showImporter = true } label: {
                                     ZStack {
@@ -981,6 +1010,9 @@ struct CreateFolderSheet: View {
                                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(icon == ic && photo == nil ? NX.violet : NX.border))
                                         .onTapGesture { icon = ic; photo = nil }
                                 }
+                            }
+                            // Room for the tiles' borders, which the scroll view would clip.
+                            .padding(1)
                             }
                         }
                         field(T("COLOR")) {

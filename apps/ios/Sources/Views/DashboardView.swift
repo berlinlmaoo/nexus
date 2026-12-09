@@ -279,7 +279,10 @@ struct DashboardView: View {
             // The bell's count, read with the dashboard and struck off by its mark-read buttons, is
             // the tab bar's too (More since the Calendar took Inbox's tab): no second fetch.
             .onChange(of: unread) { _, n in InboxBadge.shared.set(n) }
-            .onDisappear { router.homeIsRoot = false }
+            .onDisappear { router.homeIsRoot = false; router.homeOverlayOpen = false }
+            // The floating GIDEON launcher sits over Home's bottom-left corner, where the bell panel's
+            // Open Inbox button and the stat / level panels end. It steps aside while one is open.
+            .onChange(of: activeBell || activeStat != nil || activeLevel) { _, open in router.homeOverlayOpen = open }
         }
     }
 
@@ -1006,22 +1009,34 @@ struct DashboardView: View {
             HStack(spacing: 12) {
                 Circle().fill(NX.violet.opacity(0.12)).frame(width: 44, height: 44)
                     .overlay(Image(systemName: "bell.fill").font(.system(size: 18)).foregroundStyle(NX.violetText))
+                // First claim on the row's width, on one line: squeezed by Mark all and the close button at
+                // a large text size, the title broke inside the word ("Notification / s").
                 VStack(alignment: .leading, spacing: 2) {
                     Text(T("Notifications")).font(NXFont.display(18, .bold)).foregroundStyle(NX.foreground)
+                        .lineLimit(1).minimumScaleFactor(0.75)
                     Text(unread > 0 ? "\(unread) \(T("unread"))" : T("All read")).font(NXFont.text(12)).foregroundStyle(NX.mutedFg)
+                        .lineLimit(1)
                 }
-                Spacer()
+                .layoutPriority(1)
+                Spacer(minLength: 0)
                 if unread > 0 {
                     Button { Haptics.tap(); markAllRead() } label: {
-                        HStack(spacing: 5) {
+                        // The label gives way before the title does: at the largest text sizes the
+                        // button keeps only its check mark (and its name for VoiceOver).
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .bold))
+                                Text(T("Mark all")).font(NXFont.text(12, .semibold)).lineLimit(1)
+                            }
+                            .fixedSize()
                             Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .bold))
-                            Text(T("Mark all")).font(NXFont.text(12, .semibold))
                         }
                         .foregroundStyle(NX.mutedFg)
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .background(NX.muted, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(T("Mark all"))
                 }
                 Button { toggleBell(false) } label: {
                     Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(NX.mutedFg)

@@ -317,6 +317,23 @@ function ProjectsPage() {
     return { byFolder, none: byFolder.get("__none__") ?? [] };
   }, [visibleProjects]);
 
+  // With a search or status filter on, the tree shows only the folders that hold a matching project
+  // (directly or in a subfolder), so the header's "2 of 63" is not contradicted by empty folders and
+  // counts of unfiltered subfolders. null = no filter, every folder.
+  const foldersWithMatches = useMemo(() => {
+    if (activeFilters === 0) return null;
+    const parentOf = new Map(folderList.map((f) => [f.id, f.parentFolderId ?? null]));
+    const out = new Set<string>();
+    for (const p of visibleProjects) {
+      let cursor = p.folderId ?? null;
+      while (cursor && parentOf.has(cursor) && !out.has(cursor)) {
+        out.add(cursor);
+        cursor = parentOf.get(cursor) ?? null;
+      }
+    }
+    return out;
+  }, [activeFilters, folderList, visibleProjects]);
+
   // Folders start closed; the ones you open are remembered per browser (owner, 10 Oct 2026).
   const [expanded, setExpanded] = useState<Set<string>>(() => {
     try {
@@ -706,10 +723,18 @@ function ProjectsPage() {
           // Nested folder tree: each folder shows its subfolders (recursive) then its own projects.
           const renderFolderTree = (parentId: string | null, depth: number): React.ReactNode =>
             folderList
-              .filter((f) => (f.parentFolderId ?? null) === parentId)
+              .filter(
+                (f) =>
+                  (f.parentFolderId ?? null) === parentId &&
+                  (!foldersWithMatches || foldersWithMatches.has(f.id)),
+              )
               .map((folder) => {
                 const items = grouped.byFolder.get(folder.id) ?? [];
-                const subCount = folderList.filter((f) => (f.parentFolderId ?? null) === folder.id).length;
+                const subCount = folderList.filter(
+                  (f) =>
+                    (f.parentFolderId ?? null) === folder.id &&
+                    (!foldersWithMatches || foldersWithMatches.has(f.id)),
+                ).length;
                 if (!canManageFolders && items.length === 0 && subCount === 0) return null;
                 return (
                   <FolderSection

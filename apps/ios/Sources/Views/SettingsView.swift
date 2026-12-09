@@ -77,6 +77,9 @@ struct SettingsView: View {
                 }
                 .padding(16)
             }
+            // The end of the page clears the floating tab bar by a margin, not by the ~10 pt the bar's own
+            // inset left (the footer's links sat right on its edge).
+            .contentMargins(.bottom, 24, for: .scrollContent)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     NXPhoneSubtitle(text: T("Your profile, security, notifications and workspace preferences."))
@@ -469,19 +472,11 @@ struct SettingsView: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    PhotosPicker(selection: $pickedPhoto, matching: .images, photoLibrary: .shared()) {
-                        Label(T("Change photo"), systemImage: "photo.badge.plus")
-                    }
-                    .buttonStyle(.nxBordered)
-                    .disabled(uploadingPhoto)
-                    if avatarURL?.isEmpty == false {
-                        Button { Task { await removePhoto() } } label: {
-                            Label(T("Remove"), systemImage: "trash").foregroundStyle(NX.mutedFg)
-                        }
-                        .buttonStyle(.nxGhost)
-                        .disabled(uploadingPhoto)
-                    }
+                // Side by side while both labels fit on one line, Remove under Change photo otherwise.
+                // Squeezed into one row beside the avatar on a phone, "Change photo" wrapped onto two lines.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { photoButtons }
+                    VStack(alignment: .leading, spacing: 4) { photoButtons }
                 }
                 Text(T("PNG, JPG or WEBP. Max 5 MB.")).font(NXFont.text(13)).foregroundStyle(NX.mutedFg)
                 if let photoError {
@@ -492,6 +487,23 @@ struct SettingsView: View {
                 }
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder private var photoButtons: some View {
+        PhotosPicker(selection: $pickedPhoto, matching: .images, photoLibrary: .shared()) {
+            Label(T("Change photo"), systemImage: "photo.badge.plus").lineLimit(1)
+        }
+        .buttonStyle(.nxBordered)
+        .fixedSize()
+        .disabled(uploadingPhoto)
+        if avatarURL?.isEmpty == false {
+            Button { Task { await removePhoto() } } label: {
+                Label(T("Remove"), systemImage: "trash").foregroundStyle(NX.mutedFg).lineLimit(1)
+            }
+            .buttonStyle(.nxGhost)
+            .fixedSize()
+            .disabled(uploadingPhoto)
         }
     }
 

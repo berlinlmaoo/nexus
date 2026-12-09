@@ -233,11 +233,21 @@ struct CFChipRow: View {
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
 
+    /// An item's natural size, or, when that is wider than a whole line, the size it takes at the line's
+    /// width. Measured unconstrained only, a long chip (a GIDEON source with a 70-character title) was
+    /// placed at its full width and ran off the right edge instead of truncating.
+    private func size(of v: LayoutSubview, maxWidth: CGFloat) -> CGSize {
+        let s = v.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, s.width > maxWidth else { return s }
+        let fitted = v.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        return CGSize(width: min(fitted.width, maxWidth), height: fitted.height)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .greatestFiniteMagnitude
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
         for v in subviews {
-            let s = v.sizeThatFits(.unspecified)
+            let s = size(of: v, maxWidth: maxW)
             if x > 0 && x + s.width > maxW { x = 0; y += rowH + spacing; rowH = 0 }
             x += s.width + spacing; rowH = max(rowH, s.height)
         }
@@ -249,7 +259,7 @@ struct FlowLayout: Layout {
         var lines: [[(index: Int, size: CGSize)]] = [[]]
         var x = bounds.minX
         for (i, v) in subviews.enumerated() {
-            let s = v.sizeThatFits(.unspecified)
+            let s = size(of: v, maxWidth: bounds.width)
             if x > bounds.minX && x + s.width > bounds.maxX { lines.append([]); x = bounds.minX }
             lines[lines.count - 1].append((i, s))
             x += s.width + spacing
