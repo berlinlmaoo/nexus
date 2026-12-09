@@ -21,8 +21,8 @@ export function WorkspaceInvitesBanner() {
   // Phone: above the page header's pinned bar (z-40), whose colour band reaches 6rem above it and would hide this
   // line. The bar only pins once this line has scrolled out, so the two never overlap.
   return (
-    <div role="status" className="relative z-[41] mx-4 mt-3 flex items-center gap-3 rounded-xl border border-primary/30 bg-primary/[0.06] px-3 py-2 md:mx-8 md:mt-4">
-      <MailOpen className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+    <div role="status" className="relative z-[41] mx-4 mt-3 flex items-center gap-3 rounded-xl border border-ring/30 bg-ring/[0.08] px-3 py-2 md:mx-8 md:mt-4">
+      <MailOpen className="h-4 w-4 shrink-0 text-accent-foreground" aria-hidden />
       <span className="min-w-0 flex-1 text-sm">{text}</span>
       <Link to="/invitations" search={list.length === 1 ? { id: list[0].id } : {}} className="inline-flex h-8 shrink-0 items-center rounded-md bg-primary px-3 text-sm font-semibold text-primary-foreground shadow-soft transition hover:bg-primary/90 pointer-coarse:min-h-[44px]">
         {t("View")}

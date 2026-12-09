@@ -82,7 +82,10 @@ struct WorkspaceMembersCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(T("Pending invitations")).font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground)
                 .accessibilityAddTraits(.isHeader)
-            Text(T("They join after accepting.")).font(NXFont.text(12)).foregroundStyle(NX.mutedFg)
+            Text(pending.count == 1
+                 ? T("1 person hasn't accepted yet. They join after accepting.")
+                 : T("%d people haven't accepted yet. They join after accepting.").replacingOccurrences(of: "%d", with: AppNumber.localInt(pending.count)))
+                .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
             ForEach(pending) { inv in pendingRow(inv) }
         }
         .padding(10).background(NX.muted.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -91,33 +94,42 @@ struct WorkspaceMembersCard: View {
 
     private func pendingRow(_ inv: WorkspaceInvitationRow) -> some View {
         let manageable = assignableRoles(viewerRole).contains(inv.role)
-        return HStack(spacing: 10) {
-            AvatarView(url: inv.invitee.avatar, initial: String(inv.inviteeName.prefix(1)).uppercased(), size: 36, userId: inv.invitee.id, name: inv.inviteeName)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(inv.inviteeName).font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground).lineLimit(1)
-                if let e = inv.invitee.email, e != inv.inviteeName { Text(e).font(NXFont.text(11)).foregroundStyle(NX.mutedFg).lineLimit(1) }
-                HStack(spacing: 4) {
-                    Text(T("Invited by {name}").replacingOccurrences(of: "{name}", with: inv.inviter.name ?? T("someone")))
-                    Text("·")
-                    if inv.expired == true {
-                        Text(T("Expired")).foregroundStyle(NX.danger).fontWeight(.semibold)
-                    } else if let exp = invitationExpiryText(inv.expiresAt) {
-                        Text(T("expires {date}").replacingOccurrences(of: "{date}", with: exp))
-                    }
+        let busy = pendingBusy == inv.id
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                AvatarView(url: inv.invitee.avatar, initial: String(inv.inviteeName.prefix(1)).uppercased(), size: 36, userId: inv.invitee.id, name: inv.inviteeName)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(inv.inviteeName).font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground).lineLimit(1)
+                    if let e = inv.invitee.email, e != inv.inviteeName { Text(e).font(NXFont.text(11)).foregroundStyle(NX.mutedFg).lineLimit(1) }
+                    // "Invited by … · expires …" may take two lines rather than be cut.
+                    (Text(T("Invited by {name}").replacingOccurrences(of: "{name}", with: inv.inviter.name ?? T("someone"))) + Text(" · ")
+                        + (inv.expired == true
+                            ? Text(T("Expired")).foregroundColor(NX.danger).fontWeight(.semibold)
+                            : Text(invitationExpiryText(inv.expiresAt).map { T("expires {date}").replacingOccurrences(of: "{date}", with: $0) } ?? "")))
+                        .font(NXFont.text(11)).foregroundStyle(NX.mutedFg).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
-                .font(NXFont.text(11)).foregroundStyle(NX.mutedFg).lineLimit(1).minimumScaleFactor(0.85)
-            }
-            Spacer(minLength: 6)
-            if pendingBusy == inv.id {
-                ProgressView().scaleEffect(0.7)
-            } else if manageable {
-                Menu {
-                    Button { Task { await reinvite(inv) } } label: { Label(T("Re-invite"), systemImage: "arrow.clockwise") }
-                    Button(role: .destructive) { cancelTarget = inv } label: { Label(T("Cancel invitation"), systemImage: "xmark") }
-                } label: { RoleChip(role: inv.role) }
-                .accessibilityLabel(T("Invitation options"))
-            } else {
+                Spacer(minLength: 6)
+                // Read only: what they were invited as. The actions are the visible buttons below.
                 RoleChip(role: inv.role)
+            }
+            if manageable {
+                HStack(spacing: 8) {
+                    Button { Task { await reinvite(inv) } } label: {
+                        HStack(spacing: 5) {
+                            if busy { ProgressView().scaleEffect(0.6) } else { Image(systemName: "arrow.clockwise") }
+                            Text(T("Re-invite"))
+                        }
+                    }
+                    .buttonStyle(NXButtonStyle(kind: .bordered, compact: true))
+                    Button(role: .destructive) { cancelTarget = inv } label: {
+                        Label(T("Cancel invitation"), systemImage: "xmark")
+                    }
+                    .buttonStyle(NXButtonStyle(kind: .ghost, compact: true))
+                    .foregroundStyle(NX.danger)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 46)
+                .disabled(busy)
             }
         }
         .padding(.vertical, 4)

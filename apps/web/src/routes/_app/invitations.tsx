@@ -91,7 +91,7 @@ function InvitationCard({ inv, focused, personal }: { inv: NexusMyWorkspaceInvit
   const inviter = inv.inviter.name || t("Someone");
 
   return (
-    <div ref={ref} className={cn("rounded-xl border bg-card p-5 shadow-soft", focused ? "border-primary/60 ring-2 ring-primary/20" : "border-border")}>
+    <div ref={ref} className={cn("rounded-xl border bg-card p-5 shadow-soft", focused ? "border-ring/60 ring-2 ring-ring/25" : "border-border")}>
       <div className="flex items-start gap-3">
         <AvatarFace name={inviter} avatar={inv.inviter.avatar} size={40} decorative />
         <div className="min-w-0 flex-1">
@@ -123,7 +123,7 @@ function InvitationCard({ inv, focused, personal }: { inv: NexusMyWorkspaceInvit
         <>
           {showAbsorb && (
             <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-background px-3 py-2.5">
-              <input type="checkbox" checked={absorb} onChange={(e) => setAbsorb(e.target.checked)} disabled={busy} className="mt-0.5 h-4 w-4 shrink-0 accent-primary" />
+              <input type="checkbox" checked={absorb} onChange={(e) => setAbsorb(e.target.checked)} disabled={busy} className="mt-0.5 h-4 w-4 shrink-0 accent-ring" />
               <span className="min-w-0">
                 <span className="block text-sm font-medium">{t("Leave my empty personal workspace “{name}”", { name: personal!.name })}</span>
                 <span className="block text-xs text-muted-foreground">{t("{workspace} becomes your main workspace. It is only removed if nothing is in it; otherwise it stays.", { workspace: inv.workspaceName })}</span>
@@ -142,8 +142,8 @@ function InvitationCard({ inv, focused, personal }: { inv: NexusMyWorkspaceInvit
             </div>
           ) : (
             <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <button type="button" onClick={() => setConfirmDecline(true)} disabled={busy} className="inline-flex items-center gap-1.5 rounded-md border border-border px-4 py-1.5 text-sm font-semibold transition hover:bg-accent disabled:opacity-50 pointer-coarse:min-h-[44px]"><X className="h-4 w-4" /> {t("Decline")}</button>
-              <button type="button" onClick={() => accept.mutate()} disabled={busy} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-primary-foreground shadow-soft transition hover:bg-primary/90 active:scale-[0.98] disabled:opacity-50 pointer-coarse:min-h-[44px]">{accept.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} {t("Accept")}</button>
+              <button type="button" onClick={() => setConfirmDecline(true)} disabled={busy} className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border px-4 py-1.5 text-sm font-semibold transition hover:bg-accent disabled:opacity-50 max-sm:flex-1 pointer-coarse:min-h-[44px]"><X className="h-4 w-4" /> {t("Decline")}</button>
+              <button type="button" onClick={() => accept.mutate()} disabled={busy} className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-primary-foreground shadow-soft transition hover:bg-primary/90 active:scale-[0.98] disabled:opacity-50 max-sm:flex-1 pointer-coarse:min-h-[44px]">{accept.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} {t("Accept")}</button>
             </div>
           )}
         </>
