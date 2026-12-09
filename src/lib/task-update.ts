@@ -82,10 +82,6 @@ export async function applyTaskUpdate({
   // May be set below from the section the task moves into (TaskList.taskStatus, project templates).
   let status = requestedStatus
 
-  // The description written as text (released apps) while someone types in the block editor: what they typed
-  // and the room has not saved yet is stored first, and kept in this edit's audit row (race audit H9).
-  const liveFlush = description !== undefined ? await flushLiveRoom(`taskbody:${taskId}`) : null
-
   const existing = await prisma.task.findUnique({
     where: { id: taskId },
     include: {
@@ -128,6 +124,15 @@ export async function applyTaskUpdate({
   // actually lives in: its own project or a linked placement. Checked before any write or side effect.
   if (isLinkedProjectContext && !existing.taskProjects.some((tp) => tp.projectId === effectiveProjectId)) {
     return NextResponse.json({ error: "Task is not linked to the selected project" }, { status: 404 })
+  }
+
+  // The description written as text (released apps) while someone types in the block editor: what they typed
+  // and the room has not saved yet is stored first, and kept in this edit's audit row (race audit H9). Only
+  // once the edit is authorised; the task was read above, so its description is read again after a flush.
+  const liveFlush = description !== undefined ? await flushLiveRoom(`taskbody:${taskId}`) : null
+  if (liveFlush?.flushed) {
+    const fresh = await prisma.task.findUnique({ where: { id: taskId }, select: { description: true } })
+    if (fresh) existing.description = fresh.description
   }
 
   // Sections that stand for a status (project templates, owner 12 Oct 2026; TaskList.taskStatus). In

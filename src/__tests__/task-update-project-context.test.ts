@@ -10,6 +10,7 @@ type Placement = { id: string; projectId: string; taskListId: string | null; pos
 type TaskRow = {
   id: string
   title: string
+  description?: string | null
   status: string
   taskListId: string
   tags: string[]
@@ -30,7 +31,7 @@ function existingOf(t: TaskRow) {
   return {
     id: t.id,
     title: t.title,
-    description: null,
+    description: t.description ?? null,
     status: t.status,
     priority: "NONE",
     dueDate: null,
@@ -65,6 +66,7 @@ vi.mock("@/lib/prisma", () => {
         record(`task.update:${where.id}`)
         const t = m.tasks.get(where.id)!
         if (typeof data.title === "string") t.title = data.title
+        if (data.description !== undefined) t.description = data.description as string | null
         if (typeof data.status === "string") t.status = data.status
         if (typeof data.taskListId === "string") t.taskListId = data.taskListId
         return existingOf(t)
@@ -145,6 +147,8 @@ vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: () => ({ allowed: true, res
 
 import { applyTaskUpdate } from "@/lib/task-update"
 import { notifyTaskAssigned } from "@/lib/notification-service"
+import { flushLiveRoom } from "@/lib/collab-rooms"
+import { logAudit } from "@/lib/audit"
 import { POST as batchMove } from "@/app/api/tasks/batch-move/route"
 
 const request = () => new NextRequest("http://localhost/api/tasks/x", { method: "PATCH" })
@@ -154,6 +158,8 @@ const patch = (userId: string, taskId: string, body: Record<string, unknown>) =>
 beforeEach(() => {
   m.writes = []
   vi.mocked(notifyTaskAssigned).mockClear()
+  vi.mocked(flushLiveRoom).mockClear()
+  vi.mocked(logAudit).mockClear()
   m.tasks = new Map([
     // Another workspace's task: own project B, not linked to A.
     ["task-b", { id: "task-b", title: "Victim title", status: "TODO", taskListId: "proj-b-list", tags: [], assigneeIds: ["owner-b"], projectId: "proj-b", placements: [] }],
@@ -246,5 +252,42 @@ describe("legitimate edits are unchanged", () => {
     expect(out.failed.map((f: { id: string }) => f.id)).toEqual(["task-b"])
     expect(m.tasks.get("task-c")!.placements[0].taskListId).toBe("proj-a-list")
     expect(m.tasks.get("task-b")!.taskListId).toBe("proj-b-list")
+  })
+})
+
+// A pending live block-editor edit is saved before a text description is written (race audit H9). That save
+// writes another person's edit, so a refused request must not trigger it.
+describe("live editor flush runs only for an authorised edit", () => {
+  it("is not triggered by a request with an unlinked project context", async () => {
+    const res = await patch("attacker", "task-b", { projectContextId: "proj-a", description: "x" })
+    expect(res.status).toBe(404)
+    expect(flushLiveRoom).not.toHaveBeenCalled()
+  })
+
+  it("is not triggered by a request without edit access", async () => {
+    const res = await patch("attacker", "task-b", { description: "x" })
+    expect(res.status).toBe(403)
+    expect(flushLiveRoom).not.toHaveBeenCalled()
+  })
+
+  it("still runs for an allowed edit, and the audit row's old value is the flushed text", async () => {
+    m.tasks.get("task-b")!.description = "stored"
+    vi.mocked(flushLiveRoom).mockImplementationOnce(async () => {
+      m.tasks.get("task-b")!.description = "typed live"
+      return { flushed: true, replaced: "typed live" }
+    })
+    const res = await patch("owner-b", "task-b", { description: "from the app" })
+    expect(res.status).toBe(200)
+    expect(flushLiveRoom).toHaveBeenCalledWith("taskbody:task-b")
+    expect(m.tasks.get("task-b")!.description).toBe("from the app")
+    const audit = vi.mocked(logAudit).mock.calls[0][0] as unknown as { metadata: { changes: Record<string, { from: unknown; to: unknown }>; replacedLiveText?: string } }
+    expect(audit.metadata.changes.description).toEqual({ from: "typed live", to: "from the app" })
+    expect(audit.metadata.replacedLiveText).toBe("typed live")
+  })
+
+  it("still runs for an edit through a linked project", async () => {
+    const res = await patch("attacker", "task-c", { projectContextId: "proj-a", description: "linked edit" })
+    expect(res.status).toBe(200)
+    expect(flushLiveRoom).toHaveBeenCalledWith("taskbody:task-c")
   })
 })
