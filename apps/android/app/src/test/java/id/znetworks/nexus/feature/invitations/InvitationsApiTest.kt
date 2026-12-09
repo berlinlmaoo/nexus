@@ -25,8 +25,10 @@ class InvitationsApiTest {
         MockWebServer().use { server ->
             server.start()
             val api = InvitationsApi(client(server))
-            server.respond("""{"invitations":[{"id":"i","workspaceId":"w","workspaceName":"Team","role":"STAFF","suggestAbsorbPersonalWorkspace":true,"inviter":{"id":"u"},"expiresAt":"2026-12-23T00:00:00Z"}]}""")
-            assertTrue(api.mine().single().suggestAbsorbPersonalWorkspace)
+            server.respond("""{"invitations":[{"id":"i","version":7,"workspaceId":"w","workspaceName":"Team","role":"STAFF","suggestAbsorbPersonalWorkspace":true,"inviter":{"id":"u"},"expiresAt":"2026-12-23T00:00:00Z"}]}""")
+            val invitation = api.mine().single()
+            assertTrue(invitation.suggestAbsorbPersonalWorkspace)
+            assertEquals(7, invitation.version)
             assertEquals("/api/workspaces/invitations", server.takeRequest().target)
 
             server.respond("""{"eligible":false,"personalWorkspace":null}""")
@@ -38,18 +40,19 @@ class InvitationsApiTest {
 
             listOf(false, true).forEach { consent ->
                 server.respond("""{"status":"accepted","workspaceId":"w","workspaceName":"Team","absorbed":[],"kept":["Personal"]}""")
-                assertEquals(listOf("Personal"), api.accept("i", consent).kept)
+                assertEquals(listOf("Personal"), api.accept(invitation.id, invitation.version, consent).kept)
                 val accept = server.takeRequest()
                 assertEquals("POST", accept.method)
                 assertEquals("/api/workspaces/invitations/i/accept", accept.target)
-                assertEquals("""{"absorbPersonalWorkspace":$consent}""", accept.body?.utf8())
+                assertEquals("""{"version":7,"absorbPersonalWorkspace":$consent}""", accept.body?.utf8())
             }
 
             server.respond("""{"status":"declined"}""")
-            api.decline("i")
+            api.decline(invitation.id, invitation.version)
             val decline = server.takeRequest()
             assertEquals("POST", decline.method)
             assertEquals("/api/workspaces/invitations/i/decline", decline.target)
+            assertEquals("""{"version":7}""", decline.body?.utf8())
         }
     }
 
@@ -57,7 +60,7 @@ class InvitationsApiTest {
         MockWebServer().use { server ->
             server.start()
             val api = InvitationsApi(client(server))
-            server.respond("""{"invitations":[{"id":"i","role":"MANAGER","attendanceRole":"SUPERVISOR","expired":true,"invitee":{"id":"x","email":"x@example.test"},"inviter":{"id":"u"},"expiresAt":"2026-12-01T00:00:00Z"}]}""")
+            server.respond("""{"invitations":[{"id":"i","version":3,"role":"MANAGER","attendanceRole":"SUPERVISOR","expired":true,"invitee":{"id":"x","email":"x@example.test"},"inviter":{"id":"u"},"expiresAt":"2026-12-01T00:00:00Z"}]}""")
             val invitation = api.pending("w+1").single()
             assertTrue(invitation.expired)
             assertEquals("/api/workspaces/members/invitations?workspaceId=w%2B1", server.takeRequest().target)
@@ -71,10 +74,21 @@ class InvitationsApiTest {
             assertEquals("""{"email":"x@example.test","role":"MANAGER","workspaceId":"w+1","attendanceRole":"SUPERVISOR"}""", refresh.body?.utf8())
 
             server.respond("""{"status":"cancelled"}""")
-            api.cancel("i")
+            api.cancel(invitation.id, invitation.version)
             val cancel = server.takeRequest()
             assertEquals("DELETE", cancel.method)
-            assertEquals("/api/workspaces/members/invitations/i", cancel.target)
+            assertEquals("/api/workspaces/members/invitations/i?version=3", cancel.target)
+        }
+    }
+
+    @Test fun staleDecisionReturnsConflictWithoutRetrying() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val api = InvitationsApi(client(server))
+            server.respond("""{"code":"INVITATION_CHANGED","status":"changed","version":8}""", 409)
+            val error = runCatching { api.accept("i", 7, false) }.exceptionOrNull() as ApiError.Http
+            assertTrue(error.invitationChanged)
+            assertEquals(1, server.requestCount)
         }
     }
 

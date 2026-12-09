@@ -33,11 +33,12 @@ data class InviteResult(
 }
 
 @Serializable data class InviteMember(val email: String? = null)
-@Serializable data class SentInvitation(val id: String, val invitee: InvitationPerson)
+@Serializable data class SentInvitation(val id: String, val version: Int, val invitee: InvitationPerson)
 
 @Serializable
 data class WorkspaceInvitation(
     val id: String,
+    val version: Int,
     val workspaceId: String,
     val workspaceName: String,
     val role: String,
@@ -49,6 +50,7 @@ data class WorkspaceInvitation(
 @Serializable
 data class PendingWorkspaceInvitation(
     val id: String,
+    val version: Int,
     val role: String,
     val attendanceRole: String = "NONE",
     val invitee: InvitationPerson,
@@ -68,7 +70,7 @@ data class AcceptedInvitation(
     val absorbed: List<String> = emptyList(),
     val kept: List<String> = emptyList(),
 )
-@Serializable private data class AcceptInvitationBody(val absorbPersonalWorkspace: Boolean)
+@Serializable private data class AcceptInvitationBody(val version: Int, val absorbPersonalWorkspace: Boolean)
 
 class InvitationsApi(private val api: ApiClient) {
     private val inbox = "/api/workspaces/invitations"
@@ -78,15 +80,19 @@ class InvitationsApi(private val api: ApiClient) {
 
     suspend fun eligibility() = api.get("/api/workspaces/join", JoinEligibility.serializer())
 
-    suspend fun accept(id: String, absorb: Boolean) = api.send(
+    suspend fun accept(id: String, version: Int, absorb: Boolean) = api.send(
         Request.Builder().url(actionUrl(id, "accept"))
-            .post(api.json.encodeToString(AcceptInvitationBody.serializer(), AcceptInvitationBody(absorb)).toJsonBody())
+            .post(api.json.encodeToString(AcceptInvitationBody.serializer(), AcceptInvitationBody(version, absorb)).toJsonBody())
             .build(),
         AcceptedInvitation.serializer(),
     )
 
-    suspend fun decline(id: String) {
-        api.send(Request.Builder().url(actionUrl(id, "decline")).post("{}".toJsonBody()).build(), JsonObject.serializer())
+    suspend fun decline(id: String, version: Int) {
+        val body = buildJsonObject { put("version", version) }
+        api.send(
+            Request.Builder().url(actionUrl(id, "decline")).post(body.toString().toJsonBody()).build(),
+            JsonObject.serializer(),
+        )
     }
 
     suspend fun pending(workspaceId: String): List<PendingWorkspaceInvitation> {
@@ -94,8 +100,9 @@ class InvitationsApi(private val api: ApiClient) {
         return api.send(Request.Builder().url(url).get().build(), PendingInvitations.serializer()).invitations
     }
 
-    suspend fun cancel(id: String) {
-        val url = api.url("$members/invitations").newBuilder().addPathSegment(id).build()
+    suspend fun cancel(id: String, version: Int) {
+        val url = api.url("$members/invitations").newBuilder().addPathSegment(id)
+            .addQueryParameter("version", version.toString()).build()
         api.send(Request.Builder().url(url).delete().build(), JsonObject.serializer())
     }
 

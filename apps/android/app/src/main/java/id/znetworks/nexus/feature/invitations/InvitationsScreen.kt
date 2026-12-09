@@ -92,7 +92,7 @@ fun InvitationsEntry(onOpen: () -> Unit) {
 private data class InvitationDecision(val invitation: WorkspaceInvitation, val accept: Boolean)
 
 @Composable
-fun InvitationsScreen(focusId: String?, onBack: () -> Unit, onAccepted: (AcceptedInvitation, Boolean) -> Unit) {
+fun InvitationsScreen(focusId: String?, onBack: () -> Unit, onAccepted: (AcceptedInvitation) -> Unit) {
     val api = invitationsApi()
     val res = LocalContext.current.resources
     val c = Nx.colors
@@ -202,20 +202,21 @@ fun InvitationsScreen(focusId: String?, onBack: () -> Unit, onAccepted: (Accepte
                     scope.launch {
                         try {
                             if (choice.accept) {
-                                val result = api.accept(inv.id, doAbsorb)
-                                onAccepted(result, doAbsorb)
+                                val result = api.accept(inv.id, inv.version, doAbsorb)
+                                onAccepted(result)
                             } else {
-                                api.decline(inv.id)
+                                api.decline(inv.id, inv.version)
                                 invitations = invitations?.filterNot { it.id == inv.id }
                                 if (focus == inv.id) focus = null
                                 notice = res.getString(R.string.wi_declined, inv.workspaceName)
                                 refresh++
                             }
                         } catch (e: ApiError) {
-                            error = e.describe(res)
+                            error = e.invitationMessage(res)
                             if (e is ApiError.Http && e.status in setOf(404, 409, 410)) {
-                                invitations = invitations?.filterNot { it.id == inv.id }
-                                if (focus == inv.id) focus = null
+                                invitations = null
+                                loading = true
+                                if (!e.invitationChanged && focus == inv.id) focus = null
                                 refresh++
                             }
                         } finally {

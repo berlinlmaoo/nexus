@@ -26,7 +26,7 @@ class AdminMoreTest {
 
     @Test fun pendingInvitationUsesInviteeEvenWhenMemberIsNull() {
         val invitation = NexusJson.decodeFromString(InviteResult.serializer(), """
-            {"status":"pending","member":null,"invitation":{"id":"i","invitee":{"id":"u","email":"invited@z.id"}},"emailSent":false}
+            {"status":"pending","member":null,"invitation":{"id":"i","version":1,"invitee":{"id":"u","email":"invited@z.id"}},"emailSent":false}
         """.trimIndent())
         assertTrue(invitation.pending)
         assertTrue(invitation.emailFailed)

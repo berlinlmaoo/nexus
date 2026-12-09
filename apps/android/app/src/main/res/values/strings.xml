@@ -3377,4 +3377,8 @@
         <item quantity="one">%d person added to the team.</item>
         <item quantity="other">%d people added to the team.</item>
     </plurals>
+    <string name="wi_changed">This invitation changed. Review the updated details and choose again.</string>
+    <string name="wi_already_answered">This invitation was already answered or cancelled.</string>
+    <string name="wi_version_required">Reload invitations before trying again.</string>
+    <string name="wi_no_longer_valid">This invitation has expired. Ask for a new one.</string>
 </resources>

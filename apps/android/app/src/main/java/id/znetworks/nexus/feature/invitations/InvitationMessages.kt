@@ -2,6 +2,20 @@ package id.znetworks.nexus.feature.invitations
 
 import android.content.res.Resources
 import id.znetworks.nexus.R
+import id.znetworks.nexus.core.net.ApiError
+import id.znetworks.nexus.ui.components.describe
+
+internal val ApiError.invitationChanged: Boolean
+    get() = this is ApiError.Http && status == 409 && code == "INVITATION_CHANGED"
+
+internal fun ApiError.invitationMessage(res: Resources): String = when {
+    invitationChanged -> res.getString(R.string.wi_changed)
+    this is ApiError.Http && status == 409 -> res.getString(R.string.wi_already_answered)
+    this is ApiError.Http && status == 400 && code == "VERSION_REQUIRED" -> res.getString(R.string.wi_version_required)
+    this is ApiError.Http && status == 404 -> res.getString(R.string.wi_unavailable)
+    this is ApiError.Http && status == 410 -> res.getString(R.string.wi_no_longer_valid)
+    else -> describe(res)
+}
 
 internal fun InviteResult.inviteMessage(res: Resources, typed: String): String {
     val message = when {

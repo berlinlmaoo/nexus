@@ -34,6 +34,7 @@ import id.znetworks.nexus.R
 import id.znetworks.nexus.core.net.ApiError
 import id.znetworks.nexus.feature.invitations.PendingWorkspaceInvitation
 import id.znetworks.nexus.feature.invitations.invitationExpiry
+import id.znetworks.nexus.feature.invitations.invitationMessage
 import id.znetworks.nexus.feature.invitations.inviteMessage
 import id.znetworks.nexus.feature.invitations.invitationsApi
 import id.znetworks.nexus.ui.components.Avatar
@@ -51,31 +52,40 @@ internal fun PendingInvitationsSection(workspaceId: String, assignableRoles: Lis
     val c = Nx.colors
     var rows by remember(workspaceId) { mutableStateOf<List<PendingWorkspaceInvitation>?>(null) }
     var revision by remember(workspaceId) { mutableIntStateOf(0) }
+    var loading by remember(workspaceId) { mutableStateOf(true) }
     var busy by remember(workspaceId) { mutableStateOf(false) }
     var problem by remember(workspaceId) { mutableStateOf<String?>(null) }
     var notice by remember(workspaceId) { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     LaunchedEffect(workspaceId, rosterRevision, revision) {
+        loading = true
         try {
             rows = api.pending(workspaceId)
             problem = null
         } catch (e: ApiError) {
             rows = null
             if (e !is ApiError.Http || e.status != 404) problem = e.describe(res)
+        } finally {
+            loading = false
         }
     }
 
     fun update(work: suspend () -> Pair<String, Boolean>) {
-        if (busy) return
+        if (busy || loading) return
         busy = true
         notice = null
         scope.launch {
             try {
                 notice = work()
+                loading = true
                 revision++
             } catch (e: ApiError) {
-                notice = e.describe(res) to true
-                if (e is ApiError.Http && e.status in setOf(403, 404, 409, 410)) revision++
+                notice = e.invitationMessage(res) to true
+                if (e is ApiError.Http && e.status in setOf(403, 404, 409, 410)) {
+                    rows = null
+                    loading = true
+                    revision++
+                }
             } finally {
                 busy = false
             }
@@ -83,7 +93,7 @@ internal fun PendingInvitationsSection(workspaceId: String, assignableRoles: Lis
     }
 
     val pending = rows
-    if (pending == null && problem == null) return
+    if (pending == null && problem == null && notice == null) return
 
     HorizontalDivider(color = c.border)
     Text(stringResource(R.string.wi_pending_title), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = c.foreground)
@@ -97,7 +107,7 @@ internal fun PendingInvitationsSection(workspaceId: String, assignableRoles: Lis
 
     if (pending?.isEmpty() == true) Text(stringResource(R.string.wi_empty), fontSize = 12.sp, color = c.mutedFg)
     pending?.forEach { inv ->
-        key(inv.id) {
+        key(inv.id, inv.version) {
             var menu by remember { mutableStateOf(false) }
             var ask by remember { mutableStateOf<PendingConfirm?>(null) }
             val email = inv.invitee.email
@@ -116,7 +126,7 @@ internal fun PendingInvitationsSection(workspaceId: String, assignableRoles: Lis
                         fontSize = 12.sp, color = if (inv.expired) c.dangerText else c.mutedFg)
                 }
                 if (inv.role in assignableRoles) Box {
-                    IconButton(enabled = !busy, onClick = { menu = true }) {
+                    IconButton(enabled = !busy && !loading, onClick = { menu = true }) {
                         Icon(Icons.Filled.MoreVert, stringResource(R.string.more), tint = c.mutedFg)
                     }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
@@ -136,7 +146,7 @@ internal fun PendingInvitationsSection(workspaceId: String, assignableRoles: Lis
                                 menu = false
                                 ask = PendingConfirm(cancelQuestion, null, cancelLabel) {
                                     update {
-                                        api.cancel(inv.id)
+                                        api.cancel(inv.id, inv.version)
                                         rows = rows?.filterNot { it.id == inv.id }
                                         res.getString(R.string.wi_cancelled) to false
                                     }

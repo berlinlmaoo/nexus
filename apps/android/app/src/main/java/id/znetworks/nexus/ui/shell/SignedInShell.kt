@@ -492,7 +492,7 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
                 if (deleting) DeleteAccountDialog(onDone = { deleting = false }, onCancel = { deleting = false })
             }
             composable("invitations?id={id}", arguments = listOf(androidx.navigation.navArgument("id") { defaultValue = "" })) { entry ->
-                InvitationsScreen(entry.arguments?.getString("id")?.takeIf { it.isNotBlank() }, onBack = { nav.popBackStack() }) { result, absorbedRequested ->
+                InvitationsScreen(entry.arguments?.getString("id")?.takeIf { it.isNotBlank() }, onBack = { nav.popBackStack() }) { result ->
                     // The server chooses the oldest remaining membership. Reload destinations and their access checks.
                     container.viewer.reset()
                     if (result.absorbed.isNotEmpty()) {
@@ -502,7 +502,7 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
                     container.refreshCalendarWidgets(force = true)
                     container.badges.refresh()
                     invitationNotice = context.getString(
-                        if (absorbedRequested && result.kept.isEmpty()) R.string.wi_joined else R.string.wi_joined_kept,
+                        if (result.absorbed.isNotEmpty() && result.kept.isEmpty()) R.string.wi_joined else R.string.wi_joined_kept,
                         result.workspaceName,
                     )
                     Tab.entries.forEach { nav.clearBackStack(it.route) }

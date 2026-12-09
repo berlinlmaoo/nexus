@@ -3324,4 +3324,8 @@
         <item quantity="one">%d orang ditambahkan ke tim.</item>
         <item quantity="other">%d orang ditambahkan ke tim.</item>
     </plurals>
+    <string name="wi_changed">Undangan ini berubah. Tinjau detail terbaru dan pilih kembali.</string>
+    <string name="wi_already_answered">Undangan ini sudah dijawab atau dibatalkan.</string>
+    <string name="wi_version_required">Muat ulang daftar undangan sebelum mencoba lagi.</string>
+    <string name="wi_no_longer_valid">Undangan ini sudah kedaluwarsa. Minta undangan baru.</string>
 </resources>
