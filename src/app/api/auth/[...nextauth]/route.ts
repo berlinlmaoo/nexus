@@ -1,4 +1,4 @@
-import { recordUserSession } from "@/lib/user-sessions"
+import { newSessionStamp, recordUserSession } from "@/lib/user-sessions"
 import { Auth, skipCSRFCheck } from "@auth/core"
 import { encode } from "next-auth/jwt"
 import type { NextRequest } from "next/server"
@@ -7,7 +7,7 @@ import { handlers, nexusNextAuthConfig } from "@/lib/auth"
 import { createLogger } from "@/lib/logger"
 import { verifyCredentialUser, type VerifiedCredentialUser } from "@/lib/credentials-auth"
 import { logAudit } from "@/lib/audit"
-import { currentSessionVersion, newSessionId } from "@/lib/session-issue"
+import { currentSessionVersion } from "@/lib/session-issue"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -135,7 +135,7 @@ async function applyDirectSessionCookies(
   const cookieName = getSessionCookieName()
   const secureCookies = shouldUseSecureAuthCookies()
   const expires = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000)
-  const sid = newSessionId()
+  const { sid, sit } = newSessionStamp()
   const sessionToken = await encode({
     secret,
     salt: cookieName,
@@ -148,9 +148,10 @@ async function applyDirectSessionCookies(
       picture: user.image,
       sessionVersion: await currentSessionVersion(user.id),
       sid,
+      sit,
     },
   })
-  await recordUserSession({ userId: user.id, sid, headers: requestHeaders, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  await recordUserSession({ userId: user.id, sid, sit, headers: requestHeaders, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
 
   response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
   response.headers.set("Pragma", "no-cache")

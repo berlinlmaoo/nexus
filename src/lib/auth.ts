@@ -7,7 +7,7 @@ import { verifyCredentialUser } from '@/lib/credentials-auth'
 import prisma from '@/lib/prisma'
 import { isDeletedAccountEmail } from '@/lib/account-deletion'
 import { sessionVersionRejects } from '@/lib/session-version'
-import { recordUserSession, sessionRejected } from '@/lib/user-sessions'
+import { newSessionStamp, recordUserSession, sessionRejected } from '@/lib/user-sessions'
 import { SESSION_MAX_AGE_SECONDS } from '@/lib/session-issue'
 import { headers } from 'next/headers'
 import { normalizeTokenUserId } from '@/lib/legacy-ids'
@@ -95,10 +95,14 @@ export const nexusNextAuthConfig = {
           let reqHeaders: Awaited<ReturnType<typeof headers>> | null = null
           try { reqHeaders = await headers() } catch { reqHeaders = null }
           if (user && !token.sid) {
-            token.sid = crypto.randomUUID()
+            // The session's id and issue time, carried by the token and written to the ledger alike.
+            const stamp = newSessionStamp()
+            token.sid = stamp.sid
+            token.sit = stamp.sit
             await recordUserSession({
               userId: token.id as string,
-              sid: token.sid as string,
+              sid: stamp.sid,
+              sit: stamp.sit,
               headers: reqHeaders,
               expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000),
             })

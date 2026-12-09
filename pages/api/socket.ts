@@ -11,7 +11,7 @@ import { checkProjectAccess } from "@/lib/rbac"
 import prisma from "@/lib/prisma"
 import { isDeletedAccountEmail } from "@/lib/account-deletion"
 import { sessionVersionRejects } from "@/lib/session-version"
-import { forgetSessionKeys, forgetUserSessions, sessionKeyOf, sessionStatus, signedOutSessionKeys } from "@/lib/user-sessions"
+import { forgetSessionKeys, forgetUserSessions, issuedAtOf, sessionKeyOf, sessionStatus, signedOutSessionKeys } from "@/lib/user-sessions"
 import { conversationMemberAccess } from "@/lib/chat-access"
 import { resolveAuditAccess } from "@/lib/audit-query"
 import { isOrgBodPlus, ORG_WORKSPACE_ID } from "@/lib/org"
@@ -55,7 +55,15 @@ const SWEEP_MS = Number(process.env.NEXUS_SESSION_SWEEP_MS) > 0 ? Number(process
 const SWEEP_RETRY_MS = Math.min(10_000, Math.max(50, Math.round(SWEEP_MS / 6)))
 const SWEEP_BATCH = 500
 /** A handshake in progress, for SESSIONS_ENDED to cancel (io.use below). */
-type PendingHandshake = { userId: string; key: string | null; iat: unknown; version: unknown; ended: boolean }
+type PendingHandshake = {
+  userId: string
+  key: string | null
+  version: unknown
+  /** Signed out: refused. */
+  ended: boolean
+  /** A cutoff was set meanwhile ("sign out other sessions"): the session is checked again before it joins. */
+  recheck: boolean
+}
 /** A burst of audit writes (a bulk action, a reorder) reaches the audit room as one ping. */
 const AUDIT_PING_COALESCE_MS = 250
 /** `attendance-board-changed`: at most one per viewer per this long; the first of a burst waits this short a moment. */
@@ -445,8 +453,10 @@ export function initializeSocketServer(
    * SWEEP_BATCH sockets one read of their users and two of their sessions (lib/user-sessions.ts
    * signedOutSessionKeys). Throws when a batch could not be read, after checking the others.
    */
-  async function revalidateSessions(): Promise<number> {
-    const sockets = [...io.sockets.sockets.values()].filter((s) => typeof s.data.userId === "string")
+  async function revalidateSessions(onlyUserId?: string): Promise<number> {
+    const sockets = [...io.sockets.sockets.values()].filter(
+      (s) => typeof s.data.userId === "string" && (onlyUserId === undefined || s.data.userId === onlyUserId),
+    )
     let closed = 0
     let failed: unknown = null
     for (let i = 0; i < sockets.length; i += SWEEP_BATCH) {
@@ -460,8 +470,7 @@ export function initializeSocketServer(
         const byId = new Map(users.map((u) => [u.id, u]))
         const items = batch.flatMap((s) => {
           const key = s.data.sessionKey as string | null | undefined
-          const iat = (s.data.sessionToken as Record<string, unknown> | undefined)?.iat
-          return key ? [{ key, userId: s.data.userId as string, iat: typeof iat === "number" ? iat : null }] : []
+          return key ? [{ key, userId: s.data.userId as string, iat: issuedAtOf(s.data.sessionToken as Record<string, unknown> | undefined) }] : []
         })
         const signedOut = await signedOutSessionKeys(items, new Map(users.map((u) => [u.id, u.sessionsCutoffAt])))
         for (const socket of batch) {
@@ -547,7 +556,7 @@ export function initializeSocketServer(
       await normalizeTokenUserId(token as Record<string, unknown>)
       // From here on a sign-out of this session (SESSIONS_ENDED) cancels the handshake too, not only a
       // socket that has already connected.
-      const pending: PendingHandshake = { userId: token.id as string, key: sessionKeyOf(token), iat: token.iat, version: token.sessionVersion, ended: false }
+      const pending: PendingHandshake = { userId: token.id as string, key: sessionKeyOf(token), version: token.sessionVersion, ended: false, recheck: false }
       handshaking.add(pending)
       socket.data.pending = pending
       const refuse = (message: string) => { handshaking.delete(pending); next(new Error(message)) }
@@ -579,7 +588,7 @@ export function initializeSocketServer(
       // Which session this socket belongs to, so a later sign-out can close it (SESSIONS_ENDED below), and
       // what a re-check needs of its token (revalidateSessions).
       socket.data.sessionKey = pending.key
-      socket.data.sessionToken = { id: token.id, sub: token.sub, sid: token.sid, iat: token.iat, exp: token.exp, sessionVersion: token.sessionVersion }
+      socket.data.sessionToken = { id: token.id, sub: token.sub, sid: token.sid, sit: token.sit, iat: token.iat, exp: token.exp, sessionVersion: token.sessionVersion }
 
       socket.data.userId = token.id as string
       // The database's name over the token's (a rename shows at once), and the photo, which the token
@@ -592,6 +601,14 @@ export function initializeSocketServer(
       socket.data.serverRooms = await serverAssignedRooms(token.id as string)
       // Signed out while the rooms were read.
       if (pending.ended) return refuse("Invalid session")
+      // A cutoff was set while the rooms were read: the same check again, against the new cutoff.
+      while (pending.recheck) {
+        pending.recheck = false
+        const fresh = await prisma.user.findUnique({ where: { id: token.id as string }, select: { sessionsCutoffAt: true } })
+        const again = await sessionStatus(token, token.id as string, fresh?.sessionsCutoffAt, handshakeHeaders)
+        if (again === "rejected" || pending.ended) return refuse("Invalid session")
+        if (again === "unknown") return refuse("Authentication failed")
+      }
       // Kept in `handshaking` until "connection" (socket.io registers the socket a tick after next()).
       socket.conn.once("close", () => handshaking.delete(pending))
       next()
@@ -606,8 +623,9 @@ export function initializeSocketServer(
     const pending = socket.data.pending as PendingHandshake | undefined
     if (pending) {
       handshaking.delete(pending)
-      // Signed out between the handshake's end and this registration: closed before it joins anything.
-      if (pending.ended) {
+      // Signed out (or a cutoff set) between the handshake's end and this registration: closed before it
+      // joins anything; a session still valid reconnects and passes the handshake.
+      if (pending.ended || pending.recheck) {
         socket.conn.close()
         return
       }
@@ -827,13 +845,22 @@ export function initializeSocketServer(
     // database (a revocation made by the other process, or a row-less session behind a cutoff).
     if (sids) forgetSessionKeys([...sids])
     else forgetUserSessions(data.userId, exceptSid)
-    // Only the sessions the revocation names (lib/user-sessions.ts EndedSessions): a login made after it is
-    // neither closed nor has its handshake cancelled.
-    const ended = (key: string | null | undefined, iat: unknown, version: unknown): boolean => {
+    // A cutoff ("sign out other sessions"): which sessions it ended is the database's answer, by the one rule
+    // the jwt callback and the handshake use (a ledger row decides when there is one, else the token's issue
+    // time, lib/user-sessions.ts issuedAtOf), not a second judgement of the token's time made here. This
+    // user's sockets are checked against it now, and their handshakes in flight again before they join.
+    if (typeof data.issuedBefore === "number") {
+      for (const pending of handshaking) if (pending.userId === data.userId) pending.recheck = true
+      void revalidateSessions(data.userId).catch((error) => {
+        log.warn("session re-check after a cutoff failed; trying again soon", { error: String(error) })
+        scheduleSweep(SWEEP_RETRY_MS)
+      })
+      return
+    }
+    // Otherwise only the sessions the revocation names (lib/user-sessions.ts EndedSessions): a login made
+    // after it is neither closed nor has its handshake cancelled.
+    const ended = (key: string | null | undefined, version: unknown): boolean => {
       if (sids) return key != null && sids.has(key)
-      if (typeof data.issuedBefore === "number") {
-        return typeof iat === "number" && iat * 1000 < data.issuedBefore && !(exceptSid && key === exceptSid)
-      }
       if (typeof data.belowVersion === "number") return sessionVersionRejects(version, data.belowVersion)
       if (data.all === true) return true
       // { exceptSid } alone: the shape sent before this one (the other slot during a deploy).
@@ -841,12 +868,12 @@ export function initializeSocketServer(
       return false
     }
     for (const pending of handshaking) {
-      if (pending.userId === data.userId && ended(pending.key, pending.iat, pending.version)) pending.ended = true
+      if (pending.userId === data.userId && ended(pending.key, pending.version)) pending.ended = true
     }
     for (const socket of io.sockets.sockets.values()) {
       if (socket.data.userId !== data.userId) continue
       const token = (socket.data.sessionToken as Record<string, unknown> | undefined) ?? {}
-      if (!ended(socket.data.sessionKey as string | null | undefined, token.iat, token.sessionVersion)) continue
+      if (!ended(socket.data.sessionKey as string | null | undefined, token.sessionVersion)) continue
       log.info("session signed out: socket closed", { userId: data.userId })
       socket.conn.close()
     }

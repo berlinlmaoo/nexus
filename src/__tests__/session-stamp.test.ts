@@ -1,0 +1,67 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+// A session's issue time is minted once (lib/user-sessions.ts newSessionStamp) and used twice: the token's
+// `sit` claim and its ledger row's createdAt. The JWT's own `iat` is the encoder's clock reading, which can
+// fall on the other side of a "sign out other sessions" cutoff from the row's write time; `sit` cannot.
+
+const m = vi.hoisted(() => ({ rows: [] as Array<{ token: string; createdAt: Date }> }))
+
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    userSession: {
+      createMany: async ({ data }: { data: Array<{ token: string; createdAt: Date }> }) => {
+        m.rows.push(...data)
+        return { count: data.length }
+      },
+    },
+  }
+  return { default: prisma, prisma }
+})
+
+import { NextResponse } from "next/server"
+import { decode } from "next-auth/jwt"
+import { reissueSessionCookie } from "@/lib/session-issue"
+import { getSessionCookieName } from "@/lib/session-cookie"
+import { issuedAtOf, newSessionStamp, recordUserSession } from "@/lib/user-sessions"
+
+beforeEach(() => {
+  m.rows.length = 0
+  vi.stubEnv("AUTH_SECRET", "test-secret-test-secret-test-secret")
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.useRealTimers()
+})
+
+describe("one issued-at value per session", () => {
+  it("newSessionStamp: whole seconds, and the row is written with exactly that time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-12-09T09:00:00.999Z"))
+    const stamp = newSessionStamp()
+    expect(stamp.sit).toBe(Date.UTC(2026, 11, 9, 9, 0, 0) / 1000)
+    // The row is written a moment later, in the next second: it still carries the stamp's time.
+    vi.setSystemTime(new Date("2026-12-09T09:00:01.300Z"))
+    await recordUserSession({ userId: "u-1", ...stamp })
+    expect(m.rows).toHaveLength(1)
+    expect(m.rows[0].createdAt.getTime()).toBe(stamp.sit * 1000)
+  })
+
+  it("a reissued session cookie carries `sit`, equal to its ledger row's createdAt", async () => {
+    const res = NextResponse.json({ ok: true })
+    const sid = await reissueSessionCookie(res, { id: "u-1", name: "A", email: "a@x.test", avatar: null }, 3)
+    const raw = res.cookies.get(getSessionCookieName())!.value
+    const token = (await decode({ token: raw, secret: "test-secret-test-secret-test-secret", salt: getSessionCookieName() })) as Record<string, unknown>
+    expect(token.sid).toBe(sid)
+    expect(typeof token.sit).toBe("number")
+    expect(issuedAtOf(token)).toBe(token.sit)
+    const row = m.rows.find((r) => r.token === sid)!
+    expect(row.createdAt.getTime()).toBe((token.sit as number) * 1000)
+  })
+
+  it("issuedAtOf: `sit` first, the encoder's `iat` only for a token minted before `sit` existed", () => {
+    expect(issuedAtOf({ sit: 100, iat: 105 })).toBe(100)
+    expect(issuedAtOf({ iat: 105 })).toBe(105)
+    expect(issuedAtOf({})).toBeNull()
+  })
+})

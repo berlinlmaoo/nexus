@@ -16,7 +16,7 @@ process.env.NEXUS_SESSION_SWEEP_MS = String(SWEEP_MS)
 // never showed up since, is refused; a live one connects. And signing a session out closes the sockets
 // of that session only (logout, Settings > Active sessions, a sessionVersion bump, the other process).
 
-type Tok = { id: string; sid?: string; iat: number; exp: number; sessionVersion: number }
+type Tok = { id: string; sid?: string; sit?: number; iat: number; exp: number; sessionVersion: number }
 
 const m = vi.hoisted(() => ({
   users: new Map<string, { sessionsCutoffAt: Date | null; sessionVersion?: number }>(),
@@ -527,11 +527,15 @@ describe("a sign-out names the sessions it ended: a login made after it is left 
   })
 
   it("events heard from the other process close older sessions and spare newer ones", async () => {
-    const old = mint("u-alice", { iat: nowSec() - 60 })
-    const newer = mint("u-alice", { iat: nowSec() + 2 })
+    const old = mint("u-alice", { iat: nowSec() - 60, row: false })
+    const newer = mint("u-alice", { iat: nowSec() + 2, row: false })
     const [sOld, sNewer] = await Promise.all([connected(old.name), connected(newer.name)])
     const [rOld, rNewer] = [disconnectReason(sOld), disconnectReason(sNewer)]
-    eventBus.deliverRemote(BUS_EVENTS.SESSIONS_ENDED, { userId: "u-alice", issuedBefore: Date.now(), exceptSid: null })
+    // The other slot set the cutoff (and revoked the rows it found); its event names the cutoff.
+    const cutoffMs = cutoffAfter(Date.now())
+    m.users.get("u-alice")!.sessionsCutoffAt = new Date(cutoffMs)
+    for (const k of [old.sid!, newer.sid!]) m.rows.delete(k) // as if their handshakes could not record them
+    eventBus.deliverRemote(BUS_EVENTS.SESSIONS_ENDED, { userId: "u-alice", issuedBefore: cutoffMs, exceptSid: null })
     expect(await rOld).toBe("transport close")
     expect(await rNewer).toBeNull()
 
@@ -628,3 +632,52 @@ describe("only sessions issued before the cutoff or the bump are revoked, at the
     expect((await attempt(sameSecondBefore.name)).result).toBe("Invalid session")
   })
 })
+
+describe("one issued-at value: the session check and the socket revocation always agree", () => {
+  it("a token issued just before the cutoff with its row written just after it (and the reverse) gets one answer everywhere", async () => {
+    const keep = mint("u-alice")
+    const sKeep = await connected(keep.name)
+    let entered!: () => void
+    const listing = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.listGate = { entered, release: new Promise<void>((r) => { release = r }) }
+    const revoking = revokeOtherSessions("u-alice", keep.sid!)
+    await listing
+    const cutoff = m.users.get("u-alice")!.sessionsCutoffAt!.getTime()
+    // Tokens without `sit` (minted before it existed), whose iat and ledger row fall on opposite sides of
+    // the cutoff: the encoder's clock reading vs the row's write time.
+    const tokenBeforeRowAfter = mint("u-alice", { iat: cutoff / 1000 - 1, createdAt: cutoff + 200 })
+    const tokenAfterRowBefore = mint("u-alice", { iat: cutoff / 1000, createdAt: cutoff - 200 })
+    // A token minted now: `sit` and the row are one value.
+    const stamped = mint("u-alice", { iat: cutoff / 1000 - 1, createdAt: (cutoff / 1000 - 1) * 1000 })
+    m.tokens.get(stamped.name)!.sit = cutoff / 1000 - 1
+    const cases = [tokenBeforeRowAfter, tokenAfterRowBefore, stamped]
+    const socks = await Promise.all(cases.map((c) => connected(c.name)))
+    const reasons = socks.map((s) => disconnectReason(s, 1_500))
+    release()
+    await revoking
+
+    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
+    for (const [i, c] of cases.entries()) {
+      const httpRefuses = await sessionRejected(m.tokens.get(c.name)!, "u-alice", cutoffAt)
+      const socketClosed = (await reasons[i]) === "transport close"
+      expect({ case: i, socketClosed }).toEqual({ case: i, socketClosed: httpRefuses })
+      expect({ case: i, reconnect: (await attempt(c.name)).result }).toEqual({ case: i, reconnect: httpRefuses ? "Invalid session" : "connected" })
+    }
+    // The row decides when there is one: written after the cutoff, kept; written before it, revoked.
+    expect(await sessionRejected(m.tokens.get(tokenBeforeRowAfter.name)!, "u-alice", cutoffAt)).toBe(false)
+    expect(await sessionRejected(m.tokens.get(tokenAfterRowBefore.name)!, "u-alice", cutoffAt)).toBe(true)
+    expect(await sessionRejected(m.tokens.get(stamped.name)!, "u-alice", cutoffAt)).toBe(true)
+    expect(sKeep.connected).toBe(true)
+  })
+
+  it("a row-less token is judged by its `sit` when it has one, not by the encoder's iat", async () => {
+    const cutoffMs = cutoffAfter(Date.now()) - 1000
+    m.users.get("u-alice")!.sessionsCutoffAt = new Date(cutoffMs)
+    // Issued (sit) before the cutoff; re-encoded after it (iat later).
+    const t = mint("u-alice", { iat: cutoffMs / 1000 + 5, row: false })
+    m.tokens.get(t.name)!.sit = cutoffMs / 1000 - 1
+    expect((await attempt(t.name)).result).toBe("Invalid session")
+  })
+})
+

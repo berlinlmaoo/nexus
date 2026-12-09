@@ -2,12 +2,7 @@ import { encode } from "next-auth/jwt"
 import type { NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { getSessionCookieName, shouldUseSecureAuthCookies } from "@/lib/session-cookie"
-import { recordUserSession } from "@/lib/user-sessions"
-
-/** A fresh id for one session, carried as the JWT `sid` so that session alone can be revoked. */
-export function newSessionId(): string {
-  return crypto.randomUUID()
-}
+import { newSessionStamp, recordUserSession } from "@/lib/user-sessions"
 
 /** Same lifetime every sign-in route uses. */
 export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
@@ -43,7 +38,7 @@ export async function reissueSessionCookie(
 
   const cookieName = getSessionCookieName()
   const secure = shouldUseSecureAuthCookies()
-  const sid = newSessionId()
+  const { sid, sit } = newSessionStamp()
   const token = await encode({
     secret,
     salt: cookieName,
@@ -56,9 +51,10 @@ export async function reissueSessionCookie(
       picture: user.avatar,
       sessionVersion,
       sid,
+      sit,
     },
   })
-  await recordUserSession({ userId: user.id, sid, headers: requestHeaders, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  await recordUserSession({ userId: user.id, sid, sit, headers: requestHeaders, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
 
   for (let index = 0; index < 10; index++) {
     response.cookies.set(`${cookieName}.${index}`, "", {

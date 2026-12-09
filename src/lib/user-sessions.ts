@@ -77,10 +77,34 @@ export function sessionKeyOf(token: TokenLike | null | undefined): string | null
   return null
 }
 
+/**
+ * A new session's id and issue time, minted once: the token carries both (`sid`, `sit`) and the ledger row
+ * is written with them (recordUserSession). `sit` is whole seconds. The token's own `iat` cannot serve: the
+ * JWT encoder stamps it with its own clock reading (and again whenever the cookie is re-encoded), so it
+ * may fall on the other side of a cutoff from the row's write time.
+ */
+export function newSessionStamp(): { sid: string; sit: number } {
+  return { sid: crypto.randomUUID(), sit: Math.floor(Date.now() / 1000) }
+}
+
+/**
+ * When this token's session was issued, in whole seconds: `sit`, or `iat` for a token minted before `sit`
+ * existed. The one value every cutoff is compared with (sessionStatus, signedOutSessionKeys, the ledger
+ * rows, whose createdAt is this value), so every path decides "issued before the cutoff" alike.
+ */
+export function issuedAtOf(token: TokenLike | null | undefined): number | null {
+  if (!token) return null
+  if (typeof token.sit === "number") return token.sit
+  if (typeof token.iat === "number") return token.iat
+  return null
+}
+
 /** Record a session at sign-in. Never throws: a sign-in must not fail over the ledger. */
 export async function recordUserSession(input: {
   userId: string
   sid: string
+  /** The `sit` the token was issued with (newSessionStamp): the row's createdAt. */
+  sit: number
   headers?: HeaderSource
   expiresAt?: Date
 }): Promise<void> {
@@ -91,8 +115,8 @@ export async function recordUserSession(input: {
         userId: input.userId,
         token: input.sid,
         ...requestOrigin(input.headers),
-        // The app's clock, like the token's iat beside it: the cutoffs below compare the two.
-        createdAt: new Date(now),
+        // The token's own issue time, so the ledger and the token agree on every cutoff.
+        createdAt: new Date(input.sit * 1000),
         expiresAt: input.expiresAt ?? new Date(now + FALLBACK_LIFETIME_MS),
       }],
       skipDuplicates: true,
@@ -154,7 +178,8 @@ async function checkSession(
       let revoked = Boolean(revokedRow) || Boolean(row?.revoked) || (row != null && row.userId !== userId)
       let touchedAt = row?.lastActiveAt.getTime() ?? now
       if (!row && !revoked) {
-        const iatMs = typeof token.iat === "number" ? token.iat * 1000 : null
+        const issued = issuedAtOf(token)
+        const iatMs = issued !== null ? issued * 1000 : null
         if (cutoffAt && iatMs !== null && iatMs < cutoffAt.getTime()) {
           // Signed in before "Sign out other sessions" and silent since: it was one of the others.
           revoked = true
@@ -219,8 +244,9 @@ async function checkSession(
  * after it (a new session) is never caught:
  *   sids          exactly those sessions (logout, Settings > Active sessions, the rows "sign out other
  *                 sessions" revoked);
- *   issuedBefore  sessions whose token was issued before this time (ms), but `exceptSid` — the cutoff of
- *                 "sign out other sessions", for a session that has no row;
+ *   issuedBefore  the cutoff of "sign out other sessions" (ms; `exceptSid` is the kept session): the socket
+ *                 server checks the user's sockets against the database by sessionStatus's rule (the
+ *                 ledger row when there is one, else issuedAtOf vs the cutoff) rather than judging times;
  *   belowVersion  tokens the version check now refuses (a sessionVersion bump);
  *   all           every session (offboarding: nobody can sign in after it).
  */
@@ -265,6 +291,7 @@ export function forgetUserSessions(userId: string, exceptKey: string | null): vo
  * signed out, and caches those as revoked. Throws on a database error: the caller re-checks sooner.
  */
 export async function signedOutSessionKeys(
+  /** `iat`: the session's issue time in whole seconds (issuedAtOf). */
   items: Array<{ key: string; userId: string; iat: number | null }>,
   cutoffs: Map<string, Date | null>,
 ): Promise<Set<string>> {
