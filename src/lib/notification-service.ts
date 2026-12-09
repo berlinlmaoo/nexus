@@ -1003,6 +1003,36 @@ export async function notifyProjectInvite(data: {
   }
 }
 
+/**
+ * An invitation to join a workspace is waiting for this person's answer (security fix, owner 9 Dec 2026: an existing
+ * account is no longer added without consent). The in-app row is always written, even under Do Not Disturb, because
+ * the invitation does nothing until they see it and answer; DND and the projectInvite preference only silence the push.
+ * The email is sent by the caller (POST /api/workspaces/members), which reports `emailSent` back to the inviter.
+ */
+export async function notifyWorkspaceInvitation(data: {
+  userId: string
+  invitationId: string
+  workspaceName: string
+  invitedByName: string
+  actorId?: string | null
+}) {
+  if (data.actorId && data.actorId === data.userId) return null
+  const dnd = await isUserDnd(data.userId)
+  const prefs = await getUserPrefs(data.userId)
+  return createInAppNotification({
+    actorId: data.actorId,
+    userId: data.userId,
+    type: "workspace_invite",
+    ...bi(
+      [`${data.invitedByName} invited you to ${data.workspaceName}`, `Accept to join "${data.workspaceName}", or decline. Nothing changes until you answer.`],
+      [`${data.invitedByName} mengundang kamu ke ${data.workspaceName}`, `Terima untuk bergabung ke "${data.workspaceName}", atau tolak. Tidak ada yang berubah sebelum kamu menjawab.`],
+    ),
+    link: `/invitations?id=${encodeURIComponent(data.invitationId)}`,
+    push: !dnd && prefs.projectInvite,
+    pushData: { invitationId: data.invitationId },
+  })
+}
+
 const ROOM_EN: Record<string, string> = { "Ruang Meeting VIP": "VIP Meeting Room", "Ruang Meeting": "Meeting Room", Studio: "Studio" }
 export const roomName = (room: string, lang: NotifLang) => (lang === "en" ? ROOM_EN[room] ?? room : room)
 

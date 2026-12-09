@@ -337,6 +337,26 @@ export function workspaceAddedEmail(data: {
   }
 }
 
+/** An EXISTING account was invited to a workspace; nothing happens until they accept in NEXUS (owner, 9 Dec 2026). */
+export function workspaceInvitationEmail(data: {
+  recipientName: string
+  inviterName: string
+  workspaceName: string
+}): EmailPayload {
+  return {
+    to: "",
+    subject: oneLine(`${data.inviterName} invited you to ${data.workspaceName} on NEXUS`),
+    html: wrapHtml(
+      "Workspace invitation",
+      paragraph(`Hi ${escapeHtml(data.recipientName)},`) +
+        paragraph(`<strong>${escapeHtml(data.inviterName)}</strong> invited you to join <strong>${escapeHtml(data.workspaceName)}</strong> on NEXUS.`) +
+        paragraph("You are not a member yet. Sign in to NEXUS and open your invitations to accept or decline. If you do nothing, the invitation expires.") +
+        button("Open NEXUS", escapeHtml(link("login"))) +
+        paragraph("If you don't know this person or workspace, decline the invitation or simply ignore this email.")
+    ),
+  }
+}
+
 // ── Send function ───────────────────────────────────────────────
 
 export async function sendEmail(payload: EmailPayload): Promise<boolean> {
