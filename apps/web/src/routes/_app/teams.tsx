@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Users, Plus, Trash2, X, Loader2, FolderTree, Pencil, Check, Star, Search, ChevronLeft, ChevronRight } from "lucide-react";
 import { nexusApi, statusLabel, type NexusTeam, type NexusDivision } from "@/lib/nexus-api";
+import { toastTeamAddError, toastTeamAddResult } from "@/lib/workspace-invitations";
 import { cn } from "@/lib/utils";
 import { useLang } from "@/lib/lang";
 import { Avatar } from "@/components/Avatar";
@@ -137,7 +138,8 @@ export function TeamCard({ team, canManage, divisions, allMembers, allProjects, 
   const memberIds = new Set(members.map((m) => m.userId || m.user?.id));
   const projectIds = new Set(projects.map((p) => p!.id));
 
-  const addMember = useMutation({ mutationFn: (userId: string) => nexusApi.addTeamMember(team.id, userId), onSuccess: onChange });
+  // Someone outside this workspace is only invited to it, not added to the team (owner, 9 Dec 2026).
+  const addMember = useMutation({ mutationFn: (userId: string) => nexusApi.addTeamMember(team.id, userId), onSuccess: (r) => { onChange(); toastTeamAddResult(r); }, onError: toastTeamAddError });
   const removeMember = useMutation({ mutationFn: (userId: string) => nexusApi.removeTeamMember(team.id, userId), onSuccess: onChange });
   const linkProject = useMutation({ mutationFn: (projectId: string) => nexusApi.linkTeamProject(team.id, projectId), onSuccess: onChange });
   const unlinkProject = useMutation({ mutationFn: (projectId: string) => nexusApi.unlinkTeamProject(team.id, projectId), onSuccess: onChange });

@@ -36,6 +36,7 @@ import { Route as AppMessagesRouteImport } from './routes/_app/messages'
 import { Route as AppMasterCalendarRouteImport } from './routes/_app/master-calendar'
 import { Route as AppLegalRouteImport } from './routes/_app/legal'
 import { Route as AppLeaderboardRouteImport } from './routes/_app/leaderboard'
+import { Route as AppInvitationsRouteImport } from './routes/_app/invitations'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
 import { Route as AppGideonRouteImport } from './routes/_app/gideon'
 import { Route as AppFormsRouteImport } from './routes/_app/forms'
@@ -192,6 +193,11 @@ const AppLeaderboardRoute = AppLeaderboardRouteImport.update({
   path: '/leaderboard',
   getParentRoute: () => AppRoute,
 } as any)
+const AppInvitationsRoute = AppInvitationsRouteImport.update({
+  id: '/invitations',
+  path: '/invitations',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppInboxRoute = AppInboxRouteImport.update({
   id: '/inbox',
   path: '/inbox',
@@ -314,6 +320,7 @@ export interface FileRoutesByFullPath {
   '/forms': typeof AppFormsRoute
   '/gideon': typeof AppGideonRoute
   '/inbox': typeof AppInboxRoute
+  '/invitations': typeof AppInvitationsRoute
   '/leaderboard': typeof AppLeaderboardRoute
   '/legal': typeof AppLegalRoute
   '/master-calendar': typeof AppMasterCalendarRoute
@@ -362,6 +369,7 @@ export interface FileRoutesByTo {
   '/forms': typeof AppFormsRoute
   '/gideon': typeof AppGideonRoute
   '/inbox': typeof AppInboxRoute
+  '/invitations': typeof AppInvitationsRoute
   '/leaderboard': typeof AppLeaderboardRoute
   '/legal': typeof AppLegalRoute
   '/master-calendar': typeof AppMasterCalendarRoute
@@ -413,6 +421,7 @@ export interface FileRoutesById {
   '/_app/forms': typeof AppFormsRoute
   '/_app/gideon': typeof AppGideonRoute
   '/_app/inbox': typeof AppInboxRoute
+  '/_app/invitations': typeof AppInvitationsRoute
   '/_app/leaderboard': typeof AppLeaderboardRoute
   '/_app/legal': typeof AppLegalRoute
   '/_app/master-calendar': typeof AppMasterCalendarRoute
@@ -465,6 +474,7 @@ export interface FileRouteTypes {
     | '/forms'
     | '/gideon'
     | '/inbox'
+    | '/invitations'
     | '/leaderboard'
     | '/legal'
     | '/master-calendar'
@@ -513,6 +523,7 @@ export interface FileRouteTypes {
     | '/forms'
     | '/gideon'
     | '/inbox'
+    | '/invitations'
     | '/leaderboard'
     | '/legal'
     | '/master-calendar'
@@ -563,6 +574,7 @@ export interface FileRouteTypes {
     | '/_app/forms'
     | '/_app/gideon'
     | '/_app/inbox'
+    | '/_app/invitations'
     | '/_app/leaderboard'
     | '/_app/legal'
     | '/_app/master-calendar'
@@ -806,6 +818,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppLeaderboardRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/invitations': {
+      id: '/_app/invitations'
+      path: '/invitations'
+      fullPath: '/invitations'
+      preLoaderRoute: typeof AppInvitationsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/inbox': {
       id: '/_app/inbox'
       path: '/inbox'
@@ -1001,6 +1020,7 @@ interface AppRouteChildren {
   AppFormsRoute: typeof AppFormsRoute
   AppGideonRoute: typeof AppGideonRoute
   AppInboxRoute: typeof AppInboxRoute
+  AppInvitationsRoute: typeof AppInvitationsRoute
   AppLeaderboardRoute: typeof AppLeaderboardRoute
   AppLegalRoute: typeof AppLegalRoute
   AppMasterCalendarRoute: typeof AppMasterCalendarRoute
@@ -1036,6 +1056,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppFormsRoute: AppFormsRoute,
   AppGideonRoute: AppGideonRoute,
   AppInboxRoute: AppInboxRoute,
+  AppInvitationsRoute: AppInvitationsRoute,
   AppLeaderboardRoute: AppLeaderboardRoute,
   AppLegalRoute: AppLegalRoute,
   AppMasterCalendarRoute: AppMasterCalendarRoute,

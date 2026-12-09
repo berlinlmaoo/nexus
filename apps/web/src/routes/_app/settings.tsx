@@ -20,6 +20,9 @@ import { formatPhone } from "@/lib/phone-format";
 import { GideonMemorySection } from "@/components/settings/GideonMemorySection";
 import { PrintLogSection } from "@/components/settings/PrintLogSection";
 import { LegalLinks } from "@/components/LegalLinks";
+import { PendingInvitationsCard } from "@/components/settings/PendingInvitationsCard";
+import { WORKSPACE_INVITATIONS_KEY } from "@/lib/workspace-invitations";
+import { isPendingInvite } from "@/lib/invitation-outcome";
 import { useWebAppConfig } from "@/lib/meetings";
 import { web017On } from "@/lib/web-launch";
 
@@ -128,7 +131,7 @@ function WorkspaceMembersSection() {
   const [inviteRole, setInviteRole] = useState<OrgRole>("STAFF");
   const [search, setSearch] = useState("");
 
-  const invite = useMutation({ mutationFn: () => nexusApi.inviteWorkspaceMember({ email: email.trim(), role: inviteRole, workspaceId: wsId }), onSuccess: () => { setEmail(""); refresh(); }, onError: (e) => toastFailure(t("Couldn't invite them"), e) });
+  const invite = useMutation({ mutationFn: () => nexusApi.inviteWorkspaceMember({ email: email.trim(), role: inviteRole, workspaceId: wsId }), onSuccess: () => { setEmail(""); refresh(); qc.invalidateQueries({ queryKey: WORKSPACE_INVITATIONS_KEY }); }, onError: (e) => toastFailure(t("Couldn't invite them"), e) });
   const changeRole = useMutation({ mutationFn: (p: { memberId: string; role: OrgRole }) => nexusApi.updateWorkspaceMember({ memberId: p.memberId, role: p.role, workspaceId: wsId }), onSuccess: refresh, onError: (e) => toastFailure(t("Couldn't change the role"), e) });
   const remove = useMutation({ mutationFn: (memberId: string) => nexusApi.removeWorkspaceMember(memberId, wsId), onSuccess: refresh, onError: (e) => toastFailure(t("Couldn't remove them"), e) });
   // BoD ke atas bisa reset password member lain (tier rule sama kayak ganti role).
@@ -162,6 +165,12 @@ function WorkspaceMembersSection() {
           {invite.isError && <p className="text-xs font-semibold text-destructive">{(invite.error as Error)?.message ?? t("Couldn't send the invite.")}</p>}
           {invite.isSuccess && invite.data && (() => {
             const r = invite.data;
+            // An existing account only gets an invitation now and joins after accepting it (owner, 9 Dec 2026).
+            if (isPendingInvite(r)) {
+              const to = r.invitation?.invitee.email ?? t("them");
+              if (r.emailSent === false) return <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">{t("The invitation to {email} is saved, but the email couldn't be sent. Ask them to open NEXUS to accept it.", { email: to })}</p>;
+              return <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">{t("Invitation sent to {email}; they join after accepting.", { email: to })}</p>;
+            }
             const to = r.member?.email ?? t("them");
             if (r.emailSent === true) return <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">{t("Invite email sent to {email}.", { email: to })}</p>;
             if (r.emailSent !== false) return <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">{t("Added {email}.", { email: to })}</p>;
@@ -172,6 +181,8 @@ function WorkspaceMembersSection() {
           })()}
         </div>
       )}
+
+      {canManage && <PendingInvitationsCard workspaceId={wsId} myRole={myRole} />}
 
       <div className="rounded-xl border border-border bg-card shadow-soft">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
