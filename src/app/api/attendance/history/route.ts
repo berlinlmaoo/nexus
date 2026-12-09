@@ -16,6 +16,7 @@ import { leftKeyOf } from "@/lib/former-members"
 import { attendanceStartKey, owesAttendanceOn, withLeftNote } from "@/lib/former-member-days"
 import { formerMembersOf, isExemptRole } from "@/lib/former-recaps"
 import { offboardedUserIdsAmong, withoutOffboarded } from "@/lib/attendance-board"
+import { attendanceRequestReader } from "@/lib/upload-access"
 // Letters, colours, summary rows and labels are shared with the live Google Sheet
 // (src/lib/attendance-sheet.ts) so the two can never disagree about a day.
 import {
@@ -624,7 +625,11 @@ export async function GET(request: NextRequest) {
       })
     }
 
+    // The board is wider than the request rule (a BoD sees the whole workspace, but reads requests only
+    // in their own approval tree): a request's document link goes only to who may read the request.
+    const canReadRequest = attendanceRequestReader(session.user.id, context)
     for (const approvedRequest of approvedRequests) {
+      const documentVisible = canReadRequest(approvedRequest)
       const dayType = mapRequestTypeToAttendanceDayType(approvedRequest.type)
       // The cron's auto-deduction day-off is a PENALTY row, not a day off the person took. It never
       // describes the day: ">120 min late" was a day they were present (the record stays), and
@@ -706,8 +711,8 @@ export async function GET(request: NextRequest) {
           reviewedAt: approvedRequest.reviewedAt?.toISOString() ?? null,
           reviewedBy: approvedRequest.reviewedBy,
           hasSupportingDocument: Boolean(approvedRequest.supportingDocumentUrl),
-          supportingDocumentUrl: approvedRequest.supportingDocumentUrl ?? null,
-          supportingDocumentName: approvedRequest.supportingDocumentName ?? null,
+          supportingDocumentUrl: documentVisible ? (approvedRequest.supportingDocumentUrl ?? null) : null,
+          supportingDocumentName: documentVisible ? (approvedRequest.supportingDocumentName ?? null) : null,
           evidenceMissing: approvedRequest.evidenceMissing ?? false,
         })
       }

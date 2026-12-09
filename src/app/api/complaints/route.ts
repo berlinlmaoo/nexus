@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic"
 
 import { NextRequest, NextResponse } from "next/server"
 import { writeFile, mkdir } from "fs/promises"
+import { randomUUID } from "crypto"
 import path from "path"
 import { auth } from "@/lib/auth"
 import prisma from "@/lib/prisma"
@@ -128,7 +129,7 @@ export async function POST(request: NextRequest) {
     const stored: { url: string; mimeType: string; size: number; position: number }[] = []
     for (const [i, { file, mimeType }] of validated.entries()) {
       const ext = path.extname(file.name) || ".jpg"
-      const safeName = `ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+      const safeName = `ev-${randomUUID()}${ext}`
       await writeFile(path.join(uploadDir, safeName), Buffer.from(await file.arrayBuffer()))
       stored.push({ url: `/api/files/complaints/${safeName}`, mimeType, size: file.size, position: i })
     }

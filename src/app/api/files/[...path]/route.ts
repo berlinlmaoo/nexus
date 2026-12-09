@@ -16,6 +16,7 @@ import {
   chatNotModified,
   docSpecOfPath,
 } from '@/lib/chat-files'
+import { ATTENDANCE_FILE_PREFIX, COMPLAINT_FILE_PREFIX, canReadAttendanceFile, canReadComplaintFile } from '@/lib/upload-access'
 
 // This route is now only two things: an authorization gate and a path-traversal guard. Turning a path
 // into bytes (MIME types, inline-vs-attachment, Range/206) lives in src/lib/file-response.ts so the
@@ -28,7 +29,8 @@ export async function GET(
   // Require a logged-in session. This is a JWT-only check (cookie decode, NO database hit) so streaming
   // throughput / Range latency is unaffected — but a leaked file URL no longer works for anyone who
   // isn't authenticated. (Per-file project authz was intentionally NOT added here to keep downloads
-  // fast; the random on-disk filename remains the in-tenant obscurity layer — except chat, below,
+  // fast; the random on-disk filename remains the in-tenant obscurity layer — except chat, attendance and
+  // complaints, below,
   // and legal / vault, which have their own routes.) All file URLs are loaded
   // same-origin by the app, so the session cookie rides along automatically.
   const session = await auth()
@@ -116,6 +118,23 @@ export async function GET(
       })
     }
     return serveFile(req, filePath, { cacheControl, etag, lastModified: st.mtime })
+  }
+
+  // Attendance selfies / supporting documents and complaint evidence (security fix): only for someone
+  // who may read the record, request or complaint that carries the file, under that row's own read
+  // rule (lib/upload-access.ts). A file no row carries, or any other path under these folders, is a
+  // 404 like any unknown path. Never cached: access can be taken away (someone leaves the workspace).
+  const gated: [string, string, (userId: string, url: string) => Promise<boolean>][] = [
+    [join(base, 'attendance'), ATTENDANCE_FILE_PREFIX, canReadAttendanceFile],
+    [join(base, 'complaints'), COMPLAINT_FILE_PREFIX, canReadComplaintFile],
+  ]
+  for (const [dir, prefix, canRead] of gated) {
+    if (filePath !== dir && !filePath.startsWith(dir + sep)) continue
+    const rel = filePath.slice(dir.length + 1).split(sep).join('/')
+    if (!rel || !(await canRead(session.user.id, prefix + rel))) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+    return serveFile(req, filePath, { cacheControl: 'private, no-store' })
   }
 
   // Avatar thumbnails (perf pass, 12 Oct 2026): `?w=` on an avatar answers a small WebP instead of the

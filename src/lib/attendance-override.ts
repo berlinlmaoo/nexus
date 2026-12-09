@@ -25,6 +25,7 @@ import {
   type OverrideDayState,
   type OverrideEvidenceKind,
 } from "@/lib/attendance-override-evidence"
+import { randomUUID } from "crypto"
 import path from "path"
 import { mkdir, unlink, writeFile } from "fs/promises"
 
@@ -182,7 +183,7 @@ export async function applyAttendanceOverride({
     if (evidence && evidenceKind) {
       await mkdir(EVIDENCE_DIR, { recursive: true })
       const ext = path.extname(evidence.name).replace(/[^.a-z0-9]/gi, "").slice(0, 8)
-      const safeName = `override-${targetUserId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+      const safeName = `override-${targetUserId}-${randomUUID()}${ext}`
       await writeFile(path.join(EVIDENCE_DIR, safeName), Buffer.from(await evidence.arrayBuffer()))
       evidenceUrl = EVIDENCE_URL_PREFIX + safeName
       evidenceName = evidence.name.slice(0, 200) || safeName
