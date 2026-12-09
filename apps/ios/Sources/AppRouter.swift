@@ -429,6 +429,11 @@ final class AppRouter {
         if name.lowercased() == "meetings", let id = url.pathComponents.first(where: { $0 != "/" }) { open(.meeting(id)); return }
         if name.lowercased() == "admin", URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "gideon" && $0.value == "performance" }) == true { open(.gideonPerformance); return }
         if name.lowercased() == "register" { requestSignup(from: url); return }
+        // `nexus://invitations?id=<id>`: the workspace invitations sheet, like the web's /invitations?id=.
+        if name.lowercased() == "invitations" {
+            open(.workspaceInvitation(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value))
+            return
+        }
         if name.lowercased() == "forgot-password" { requestPasswordReset(from: url); return }
         if ["attendance", "room-booking", "roombooking"].contains(name.lowercased()), let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery {
             let path = "/" + (name.lowercased() == "roombooking" ? "room-booking" : name.lowercased()) + "?" + query

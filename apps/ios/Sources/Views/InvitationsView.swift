@@ -92,8 +92,9 @@ struct InvitationsView: View {
                 }
                 .padding(16)
             }
-            .onChange(of: store.invitations.count) {
-                if let focusId { withAnimation { proxy.scrollTo(focusId, anchor: .center) } }
+            // Once loaded (the banner may have loaded the list already, so not on a count change).
+            .onChange(of: loading) {
+                if !loading, let focusId { withAnimation { proxy.scrollTo(focusId, anchor: .center) } }
             }
         }
         .background(NX.background)
@@ -115,7 +116,8 @@ struct InvitationsView: View {
         }
         .alert(T("You joined {name}.").replacingOccurrences(of: "{name}", with: joined?.workspace ?? ""),
                isPresented: Binding(get: { joined != nil }, set: { if !$0 { finishJoin() } }), presenting: joined) { _ in
-            Button(T("OK"), role: .cancel) { finishJoin() }
+            // Dismissing runs the binding's setter, which finishes the join; the button itself does nothing more.
+            Button(T("OK"), role: .cancel) {}
         } message: { j in
             if j.staysMain {
                 if j.kept.isEmpty {
