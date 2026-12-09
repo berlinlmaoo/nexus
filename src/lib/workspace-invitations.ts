@@ -6,6 +6,7 @@ import { notifyWorkspaceInvitation } from "@/lib/notification-service"
 import { sendEmail, workspaceInvitationEmail } from "@/lib/email"
 import { ORG_WORKSPACE_ID } from "@/lib/org"
 import { isPrimaryWorkspace } from "@/lib/primary-team"
+import { WORKSPACE_REFERENCES_SQL, workspaceBlockersSql, type WorkspaceReference } from "@/lib/workspace-emptiness"
 
 // Workspace invitations need the invitee's consent (security fix, owner 9 Dec 2026).
 //
@@ -44,13 +45,16 @@ export function canAssignWorkspaceRole(tier: number, targetRole: string): boolea
  * they see unless the personal one goes. Only ever called on the invitee's own accept, with their own
  * absorbPersonalWorkspace: true (it used to run on the inviter's say-so).
  *
- * Deleting a workspace is irreversible, so (ARGUS review of PR #8) only one the invitee SOLELY OWNS is a candidate: they
- * are its One Above All and its only member, and it is neither the company workspace nor the primary one. Each candidate
- * is deleted in its own transaction that first locks the Workspace row (FOR UPDATE: any concurrent insert of a member,
- * project, team, attendance record, vault item, folder or conversation must take a key-share lock on that row, so it
- * waits until we commit and then fails on the missing workspace instead of being deleted with it), then deletes it only
- * if, at that moment, the invitee is still its sole One Above All member and no content exists. Anything else is kept
- * and reported back. A failure keeps the workspace too: nothing is ever dropped on a guess.
+ * Deleting a workspace is irreversible and cascades into every table that references it, so (ARGUS review of PR #8)
+ * only one the invitee SOLELY OWNS and that holds NOTHING ELSE is deleted:
+ *  - candidates: they are its One Above All, and it is neither the company workspace nor the primary one;
+ *  - each is deleted in its own transaction that first locks the Workspace row FOR UPDATE. Any concurrent insert into
+ *    a table with a foreign key to it needs a key-share lock on that row, so it waits for our commit (and then fails
+ *    on the missing workspace) instead of being deleted with it;
+ *  - under that lock, the tables referencing "Workspace" are read from the database's own foreign keys
+ *    (lib/workspace-emptiness.ts), not from a hand-kept list, and the workspace is deleted only if none of them
+ *    holds a row for it apart from the invitee's own One Above All membership.
+ * Anything else, or any error, keeps the workspace and reports it in `kept`.
  */
 export async function absorbPersonalWorkspaces(userId: string, keepWorkspaceId: string): Promise<{ absorbed: string[]; kept: string[] }> {
   const absorbed: string[] = []
@@ -63,22 +67,22 @@ export async function absorbPersonalWorkspaces(userId: string, keepWorkspaceId: 
     const w = o.workspace
     if (o.role !== "ONE_ABOVE_ALL" || w.id === ORG_WORKSPACE_ID || isPrimaryWorkspace(w)) { kept.push(w.name); continue }
     try {
-      const deleted = await prisma.$transaction(async (tx) => {
+      const outcome = await prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${w.id} FOR UPDATE`
-        return tx.$executeRaw`
-          DELETE FROM "Workspace" w
-          WHERE w."id" = ${w.id}
-            AND EXISTS (SELECT 1 FROM "WorkspaceMember" m WHERE m."workspaceId" = w."id" AND m."userId" = ${userId} AND m."role" = 'ONE_ABOVE_ALL')
-            AND NOT EXISTS (SELECT 1 FROM "WorkspaceMember" m WHERE m."workspaceId" = w."id" AND m."userId" <> ${userId})
-            AND NOT EXISTS (SELECT 1 FROM "Project" x WHERE x."workspaceId" = w."id")
-            AND NOT EXISTS (SELECT 1 FROM "ProjectFolder" x WHERE x."workspaceId" = w."id")
-            AND NOT EXISTS (SELECT 1 FROM "Team" x WHERE x."workspaceId" = w."id")
-            AND NOT EXISTS (SELECT 1 FROM "AttendanceRecord" x WHERE x."workspaceId" = w."id")
-            AND NOT EXISTS (SELECT 1 FROM "VaultItem" x WHERE x."workspaceId" = w."id")
-            AND NOT EXISTS (SELECT 1 FROM "Conversation" x WHERE x."workspaceId" = w."id")`
+        const owner = await tx.$queryRaw<unknown[]>`
+          SELECT 1 FROM "WorkspaceMember" WHERE "workspaceId" = ${w.id} AND "userId" = ${userId} AND "role" = 'ONE_ABOVE_ALL'`
+        if (owner.length === 0) return { deleted: false, blockers: ["not-sole-owner"] }
+        const refs = await tx.$queryRawUnsafe<WorkspaceReference[]>(WORKSPACE_REFERENCES_SQL)
+        const blockers = await tx.$queryRawUnsafe<Array<{ table: string }>>(workspaceBlockersSql(refs), w.id, userId)
+        if (blockers.length > 0) return { deleted: false, blockers: blockers.map((b) => b.table) }
+        const n = await tx.$executeRaw`DELETE FROM "Workspace" WHERE "id" = ${w.id}`
+        return { deleted: n === 1, blockers: [] as string[] }
       })
-      if (deleted === 1) absorbed.push(w.name)
-      else kept.push(w.name)
+      if (outcome.deleted) absorbed.push(w.name)
+      else {
+        kept.push(w.name)
+        console.info("[invitations] personal workspace kept, not empty", w.id, outcome.blockers)
+      }
     } catch (e) {
       console.error("[invitations] personal workspace not deleted, kept", w.id, e)
       kept.push(w.name)

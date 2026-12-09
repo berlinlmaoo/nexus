@@ -38,6 +38,8 @@ const db = vi.hoisted(() => ({
   teamProjects: [] as Array<{ teamId: string; projectId: string }>,
   /** Runs right after absorbPersonalWorkspaces has read the candidates: a concurrent write landing in that gap. */
   afterAbsorbScan: null as null | (() => void),
+  /** Rows in other tables with a foreign key to Workspace (Goal, DocTemplate, ...), by table name. */
+  content: [] as Array<{ table: string; workspaceId: string }>,
   testNo: 0,
 }))
 
@@ -248,21 +250,41 @@ vi.mock("@/lib/prisma", () => {
         return m ? [{ role: m.role }] : []
       }
       if (sql.includes('FROM "Workspace"') && sql.includes("FOR UPDATE")) return []
+      if (sql.includes('FROM "WorkspaceMember"') && sql.includes("ONE_ABOVE_ALL")) {
+        const [wid, uid] = values as string[]
+        return db.members.some((m) => m.workspaceId === wid && m.userId === uid && m.role === "ONE_ABOVE_ALL") ? [{ "?column?": 1 }] : []
+      }
       throw new Error(`unexpected $queryRaw: ${sql}`)
     },
+    // A plain DELETE, as Postgres runs it: whatever conditions decide it must have been checked before.
     $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join("?")
       if (!sql.includes('DELETE FROM "Workspace"')) throw new Error(`unexpected $executeRaw: ${sql}`)
-      const [wid, , uid] = values as string[]
-      const w = db.workspaces.find((x) => x.id === wid)
-      if (!w) return 0
-      const mine = db.members.find((m) => m.workspaceId === wid && m.userId === uid && m.role === "ONE_ABOVE_ALL")
-      const others = db.members.some((m) => m.workspaceId === wid && m.userId !== uid)
-      const content = w.projects + w.teams + w.attendanceRecords + w.vaultItems > 0 || db.projects.some((p) => p.workspaceId === wid)
-      if (!mine || others || content) return 0
+      const wid = values[0] as string
+      if (!db.workspaces.some((x) => x.id === wid)) return 0
       db.workspaces = db.workspaces.filter((x) => x.id !== wid)
       db.members = db.members.filter((m) => m.workspaceId !== wid)
+      db.projects = db.projects.filter((p) => p.workspaceId !== wid)
+      db.content = db.content.filter((c) => c.workspaceId !== wid)
       return 1
+    },
+    // The catalog read and the blockers query of lib/workspace-emptiness.ts, against the fake tables. The fake
+    // schema has these foreign keys to Workspace; the real list comes from pg_constraint (verified on PGlite).
+    $queryRawUnsafe: async (sql: string, ...values: unknown[]) => {
+      if (sql.includes("pg_constraint")) {
+        return ["WorkspaceMember", "Project", "Goal", "DocTemplate", "WorkspaceInvitation"].map((t) => ({ table: `"${t}"`, column: '"workspaceId"' }))
+      }
+      if (sql.includes("blockers")) {
+        const [wid, uid] = values as string[]
+        const w = db.workspaces.find((x) => x.id === wid)
+        const out = new Set<string>()
+        if (sql.includes('"WorkspaceMember" t') && db.members.some((m) => m.workspaceId === wid && !(m.userId === uid && m.role === "ONE_ABOVE_ALL"))) out.add("WorkspaceMember")
+        if (sql.includes('"Project" t') && (db.projects.some((p) => p.workspaceId === wid) || (w?.projects ?? 0) > 0)) out.add("Project")
+        if (sql.includes('"WorkspaceInvitation" t') && db.invitations.some((i) => i.workspaceId === wid)) out.add("WorkspaceInvitation")
+        for (const c of db.content) if (c.workspaceId === wid && sql.includes(`"${c.table}" t`)) out.add(c.table)
+        return [...out].map((table) => ({ table }))
+      }
+      throw new Error(`unexpected $queryRawUnsafe: ${sql}`)
     },
   }
   Object.assign(prisma.workspace, {
@@ -285,6 +307,7 @@ import { POST as decline } from "@/app/api/workspaces/invitations/[invitationId]
 import { GET as workspaceInvitations } from "@/app/api/workspaces/members/invitations/route"
 import { DELETE as cancel } from "@/app/api/workspaces/members/invitations/[invitationId]/route"
 import { POST as teamsPost } from "@/app/api/teams/route"
+import { WORKSPACE_REFERENCES_SQL, workspaceBlockersSql } from "@/lib/workspace-emptiness"
 import { POST as controlRoomAdd } from "@/app/api/admin/users/[userId]/workspace-memberships/route"
 
 const json = (method: string, url: string, body?: unknown) =>
@@ -320,6 +343,7 @@ beforeEach(() => {
   db.projects = []
   db.teamProjects = []
   db.afterAbsorbScan = null
+  db.content = []
   db.testNo++
   // The attacker: a self-signup, One Above All of their own (fresh) workspace.
   addUser("attacker", "+6281111111111"); addWorkspace("ws-attacker", "Attacker's workspace"); addMember("attacker", "ws-attacker", "ONE_ABOVE_ALL")
@@ -731,5 +755,50 @@ describe("absorbing a personal workspace never deletes what is not provably empt
     as("victim")
     await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))
     expect(db.workspaces.some((w) => w.id === "ws-org")).toBe(true)
+  })
+})
+
+describe("an absorbed workspace must hold nothing at all: every table with a foreign key to Workspace counts", () => {
+  for (const table of ["Goal", "DocTemplate"]) {
+    it(`a personal workspace holding only a ${table} is kept`, async () => {
+      db.content.push({ table, workspaceId: "ws-victim" })
+      await inviteVictim()
+      as("victim")
+      const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
+      expect(body.absorbed).toEqual([])
+      expect(body.kept).toEqual(["Victim's workspace"])
+      expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
+      expect(db.content).toEqual([{ table, workspaceId: "ws-victim" }])
+    })
+  }
+
+  it("a truly empty one is still absorbed", async () => {
+    await inviteVictim()
+    as("victim")
+    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
+    expect(body.absorbed).toEqual(["Victim's workspace"])
+  })
+
+  it("the blockers query covers every reference it is given, including tables added later", () => {
+    const sql = workspaceBlockersSql([
+      { table: '"WorkspaceMember"', column: '"workspaceId"' },
+      { table: '"Goal"', column: '"workspaceId"' },
+      { table: '"SomeModelAddedNextYear"', column: '"ownerWorkspaceId"' },
+    ])
+    expect(sql).toContain('FROM "Goal" t WHERE t."workspaceId" = $1')
+    expect(sql).toContain('FROM "SomeModelAddedNextYear" t WHERE t."ownerWorkspaceId" = $1')
+    // Only the invitee's own One Above All membership is allowed to remain.
+    expect(sql).toContain(`FROM "WorkspaceMember" t WHERE t."workspaceId" = $1 AND NOT (t."userId" = $2 AND t."role" = 'ONE_ABOVE_ALL')`)
+  })
+
+  it("the references come from the database's foreign keys, not a list", () => {
+    expect(WORKSPACE_REFERENCES_SQL).toContain("pg_constraint")
+    expect(WORKSPACE_REFERENCES_SQL).toContain(`confrelid = '"Workspace"'::regclass`)
+  })
+
+  it("refuses to treat a workspace as empty when the catalog read looks wrong", () => {
+    expect(() => workspaceBlockersSql([])).toThrow()
+    expect(() => workspaceBlockersSql([{ table: '"Goal"', column: '"workspaceId"' }])).toThrow()
+    expect(() => workspaceBlockersSql([{ table: '"WorkspaceMember"', column: '"workspaceId"' }, { table: '"X"; DROP TABLE "User"; --', column: "a" }])).toThrow()
   })
 })
