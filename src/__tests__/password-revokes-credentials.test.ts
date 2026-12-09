@@ -94,7 +94,7 @@ const { db, hooks, prismaMock, authMock, current } = vi.hoisted(() => {
     apiToken: {
       count: async ({ where }: { where: { userId: string } }) => db.apiTokens.filter((t) => t.userId === where.userId && !t.clientId).length,
       create: async ({ data }: { data: Omit<TokenRow, 'id'> }) => {
-        const row: TokenRow = { id: `tok-${++seq}`, clientId: null, refreshTokenHash: null, ...data }
+        const row: TokenRow = { ...data, id: `tok-${++seq}`, clientId: data.clientId ?? null, refreshTokenHash: data.refreshTokenHash ?? null }
         db.apiTokens.push(row)
         return { id: row.id, name: row.name, scopes: row.scopes, expiresAt: row.expiresAt, createdAt: new Date() }
       },
@@ -136,7 +136,7 @@ const { db, hooks, prismaMock, authMock, current } = vi.hoisted(() => {
     passkey: {
       findUnique: async ({ where }: { where: { credentialId: string } }) => {
         const p = db.passkeys.find((r) => r.credentialId === where.credentialId)
-        return p ? { ...p, credentialId: p.credentialId, publicKey: Buffer.from([1]), counter: 0n, transports: null, user: userCopy() } : null
+        return p ? { ...p, credentialId: p.credentialId, publicKey: Buffer.from([1]), counter: BigInt(0), transports: null, user: userCopy() } : null
       },
       updateMany: async ({ where }: { where: { id: string } }) => ({ count: db.passkeys.some((r) => r.id === where.id) ? 1 : 0 }),
       create: async ({ data }: { data: { userId: string; credentialId: string } }) => {
