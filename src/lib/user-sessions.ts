@@ -41,7 +41,16 @@ type HeaderSource = { get(name: string): string | null } | null | undefined
 type Entry = { revoked: boolean; checkedAt: number; touchedAt: number; userId: string }
 const cache = new Map<string, Entry>()
 
+/**
+ * Bumped by every invalidation (a revocation here, or one heard from the other process). A database read
+ * that overlapped one may have seen the session before it was signed out, so its "live" answer is not
+ * cached (sessionStatus reads again). Invalidations are rare, so a read is almost never repeated.
+ */
+let invalidations = 0
+
 function remember(key: string, entry: Entry) {
+  // A revocation is final: no answer read before it may replace it.
+  if (!entry.revoked && cache.get(key)?.revoked) return
   if (cache.size >= CACHE_MAX) cache.clear()
   cache.set(key, entry)
 }
@@ -118,6 +127,16 @@ export async function sessionStatus(
   cutoffAt: Date | null | undefined,
   headers?: HeaderSource,
 ): Promise<"live" | "rejected" | "unknown"> {
+  return checkSession(token, userId, cutoffAt, headers, true)
+}
+
+async function checkSession(
+  token: TokenLike,
+  userId: string,
+  cutoffAt: Date | null | undefined,
+  headers: HeaderSource,
+  mayRepeat: boolean,
+): Promise<"live" | "rejected" | "unknown"> {
   const key = sessionKeyOf(token)
   if (!key) return "live"
   const now = Date.now()
@@ -125,6 +144,7 @@ export async function sessionStatus(
   if (entry?.revoked) return "rejected"
   try {
     if (!entry || now - entry.checkedAt > RECHECK_MS) {
+      const seq = invalidations
       const [row, revokedRow] = await Promise.all([
         prisma.userSession.findUnique({ where: { token: key }, select: { revoked: true, lastActiveAt: true, userId: true } }),
         prisma.revokedSession.findUnique({ where: { sid: key }, select: { sid: true } }),
@@ -163,8 +183,12 @@ export async function sessionStatus(
         }
       }
       entry = { revoked, checkedAt: now, touchedAt, userId }
+      if (!revoked && seq !== invalidations) {
+        // Something was signed out while this read was in flight: its "live" may predate that.
+        return mayRepeat ? checkSession(token, userId, cutoffAt, headers, false) : cache.get(key)?.revoked ? "rejected" : "live"
+      }
       remember(key, entry)
-      if (revoked) return "rejected"
+      if (cache.get(key)?.revoked) return "rejected"
     }
     if (now - entry.touchedAt > TOUCH_EVERY_MS) {
       entry.touchedAt = now
@@ -189,12 +213,27 @@ export async function sessionStatus(
 }
 
 /**
+ * Which of a user's sessions were signed out, as precisely as the revocation knows it, so that a login made
+ * after it (a new session) is never caught:
+ *   sids          exactly those sessions (logout, Settings > Active sessions, the rows "sign out other
+ *                 sessions" revoked);
+ *   issuedBefore  sessions whose token was issued before this time (ms), but `exceptSid` — the cutoff of
+ *                 "sign out other sessions", for a session that has no row;
+ *   belowVersion  tokens the version check now refuses (a sessionVersion bump);
+ *   all           every session (offboarding: nobody can sign in after it).
+ */
+export type EndedSessions =
+  | { sids: string[] }
+  | { issuedBefore: number; exceptSid: string | null }
+  | { belowVersion: number }
+  | { all: true }
+
+/**
  * A socket is authenticated once, at its handshake (pages/api/socket.ts): tell the socket server, in every
  * process (lib/realtime-bridge.ts), to close the live sockets of sessions that were just signed out, so
- * they have to pass the handshake again. `sids`: those sessions; `exceptSid`: every session of the user
- * but that one (null = all of them). Never throws.
+ * they have to pass the handshake again. Never throws.
  */
-export function endLiveSockets(userId: string, scope: { sids: string[] } | { exceptSid: string | null }): void {
+export function endLiveSockets(userId: string, scope: EndedSessions): void {
   try {
     eventBus.emit(BUS_EVENTS.SESSIONS_ENDED, { userId, ...scope })
   } catch (e) {
@@ -208,12 +247,46 @@ export function endLiveSockets(userId: string, scope: { sids: string[] } | { exc
  * closed here could reconnect on a "live" answer up to RECHECK_MS old.
  */
 export function forgetSessionKeys(keys: string[]): void {
+  invalidations++
   for (const k of keys) if (cache.get(k)?.revoked === false) cache.delete(k)
 }
 
 /** The same for every cached session of this user but `exceptKey` (sign out other sessions, a version bump). */
 export function forgetUserSessions(userId: string, exceptKey: string | null): void {
+  invalidations++
   for (const [k, e] of cache) if (e.userId === userId && !e.revoked && k !== exceptKey) cache.delete(k)
+}
+
+/**
+ * The periodic re-check of live sockets (pages/api/socket.ts): many sessions in two queries, by the same
+ * rule as sessionStatus but read-only (no row is created, nothing is touched). Returns the keys that are
+ * signed out, and caches those as revoked. Throws on a database error: the caller re-checks sooner.
+ */
+export async function signedOutSessionKeys(
+  items: Array<{ key: string; userId: string; iat: number | null }>,
+  cutoffs: Map<string, Date | null>,
+): Promise<Set<string>> {
+  const out = new Set<string>()
+  const keys = [...new Set(items.map((i) => i.key))]
+  if (keys.length === 0) return out
+  const [rows, revokedRows] = await Promise.all([
+    prisma.userSession.findMany({ where: { token: { in: keys } }, select: { token: true, revoked: true, userId: true } }),
+    prisma.revokedSession.findMany({ where: { sid: { in: keys } }, select: { sid: true } }),
+  ])
+  const byKey = new Map(rows.map((r) => [r.token, r]))
+  const revokedKeys = new Set(revokedRows.map((r) => r.sid))
+  const now = Date.now()
+  for (const { key, userId, iat } of items) {
+    const row = byKey.get(key)
+    const cutoff = cutoffs.get(userId)
+    const revoked =
+      cache.get(key)?.revoked === true || revokedKeys.has(key) || Boolean(row?.revoked) || (row != null && row.userId !== userId) ||
+      (!row && cutoff != null && iat !== null && iat * 1000 < cutoff.getTime())
+    if (!revoked) continue
+    out.add(key)
+    remember(key, { revoked: true, checkedAt: now, touchedAt: now, userId })
+  }
+  return out
 }
 
 /**
@@ -230,6 +303,7 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
     data: keys.map((sid) => ({ sid, userId, expiresAt: expiry.get(sid) ?? new Date(now + FALLBACK_LIFETIME_MS) })),
     skipDuplicates: true,
   })
+  invalidations++
   for (const k of keys) remember(k, { revoked: true, checkedAt: now, touchedAt: now, userId })
   endLiveSockets(userId, { sids: keys })
   // Housekeeping: revocations past their token's expiry mean nothing.
@@ -244,14 +318,15 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
 export async function revokeOtherSessions(userId: string, keepKey: string | null): Promise<number> {
   // Cutoff first, rows second: a row created concurrently is either found here or, when its creator
   // reads the cutoff again after inserting (sessionStatus), refused there.
-  await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: new Date() } })
+  const cutoff = new Date()
+  await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: cutoff } })
   const rows = await prisma.userSession.findMany({
     where: { userId, revoked: false, ...(keepKey && { token: { not: keepKey } }) },
     select: { token: true },
   })
   const revoked = await revokeSessionKeys(userId, rows.map((r) => r.token))
-  // Also a socket whose session has no row (its handshake could not record one).
-  endLiveSockets(userId, { exceptSid: keepKey })
+  // Also a socket whose session has no row (its handshake could not record one): issued before the cutoff.
+  endLiveSockets(userId, { issuedBefore: cutoff.getTime(), exceptSid: keepKey })
   return revoked
 }
 
@@ -268,7 +343,21 @@ export async function markSessionsEnded(userId: string, keepKey?: string | null)
   } catch (e) {
     log.error("mark sessions ended failed", { userId, error: String(e) })
   }
-  endLiveSockets(userId, { exceptSid: keepKey ?? null })
+  await endSocketsBelowCurrentVersion(userId)
+}
+
+/**
+ * After a sessionVersion bump: close the sockets whose token the version check now refuses. A login after
+ * the bump carries the new version and is left alone. If the version cannot be read, the periodic
+ * re-check in pages/api/socket.ts closes them within its bound.
+ */
+export async function endSocketsBelowCurrentVersion(userId: string): Promise<void> {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { sessionVersion: true } })
+    if (user) endLiveSockets(userId, { belowVersion: user.sessionVersion })
+  } catch (e) {
+    log.error("end sockets after version bump failed", { userId, error: String(e) })
+  }
 }
 
 /** The caller's own session token, decoded from the session cookie (web and apps send the same cookie). */

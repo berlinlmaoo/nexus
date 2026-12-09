@@ -56,7 +56,7 @@ describe("offboarding ends the person's live sockets", () => {
     })
     const res = await call()
     expect(res.status).toBe(200)
-    expect(m.endLiveSockets).toHaveBeenCalledWith("u-leaver", { exceptSid: null })
+    expect(m.endLiveSockets).toHaveBeenCalledWith("u-leaver", { all: true })
   })
 
   it("a refused offboarding ends nothing", async () => {

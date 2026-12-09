@@ -94,7 +94,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // Out of every chat room of the workspaces they left; their messages stay.
     await syncUserRoomsSafe(userId, "offboarded")
     // The sessionVersion bump ended every session of theirs: their open sockets close too (after the commit).
-    endLiveSockets(userId, { exceptSid: null })
+    endLiveSockets(userId, { all: true })
 
     await logAudit({
       action: "offboard",

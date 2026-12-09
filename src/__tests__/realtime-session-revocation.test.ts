@@ -4,6 +4,11 @@ import { createServer, type Server as HTTPServer } from "http"
 import type { AddressInfo } from "net"
 import { io as connect, type Socket as ClientSocket } from "socket.io-client"
 
+// The periodic re-check of live sockets (pages/api/socket.ts revalidateSessions), fast here: read when the
+// socket server module loads.
+const SWEEP_MS = 400
+process.env.NEXUS_SESSION_SWEEP_MS = String(SWEEP_MS)
+
 // Session revocation on the realtime socket, end to end on a real Socket.IO server (pages/api/socket.ts)
 // with real socket.io-client connections; only the database and the session cookie are faked. What it
 // proves: the handshake applies the same per-session rule as the jwt callback (lib/auth.ts →
@@ -14,7 +19,7 @@ import { io as connect, type Socket as ClientSocket } from "socket.io-client"
 type Tok = { id: string; sid?: string; iat: number; exp: number; sessionVersion: number }
 
 const m = vi.hoisted(() => ({
-  users: new Map<string, { sessionsCutoffAt: Date | null }>(),
+  users: new Map<string, { sessionsCutoffAt: Date | null; sessionVersion?: number }>(),
   // The cookie value names a token here; a real JWT is not the point.
   tokens: new Map<string, Tok>(),
   // UserSession rows by key (`token` column) and RevokedSession keys.
@@ -22,6 +27,10 @@ const m = vi.hoisted(() => ({
   revoked: new Set<string>(),
   // Session keys whose ledger read fails (the database blinking).
   failRows: new Set<string>(),
+  // The periodic re-check's batch read fails while set (the database blinking).
+  failSweep: false,
+  // Session key → a gate its next ledger read waits on, holding what it read before waiting (a stale read).
+  rowGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
   // userId → a gate the handshake's room read waits on (to revoke while a handshake is in flight).
   roomGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
   // What app-logout's decode() answers, and old → new user ids (lib/legacy-ids.ts).
@@ -75,7 +84,13 @@ vi.mock("@/lib/prisma", () => {
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const u = m.users.get(where.id)
-        return u ? { email: `${where.id}@x.test`, sessionVersion: 1, deactivatedAt: null, sessionsCutoffAt: u.sessionsCutoffAt, role: "USER", name: where.id, avatar: null } : null
+        return u ? { email: `${where.id}@x.test`, sessionVersion: u.sessionVersion ?? 1, deactivatedAt: null, sessionsCutoffAt: u.sessionsCutoffAt, role: "USER", name: where.id, avatar: null } : null
+      },
+      findMany: async ({ where }: { where: { id: { in: string[] } } }) => {
+        if (m.failSweep) throw new Error("connection terminated")
+        return where.id.in.filter((id) => m.users.has(id)).map((id) => ({
+          id, email: `${id}@x.test`, sessionVersion: m.users.get(id)!.sessionVersion ?? 1, deactivatedAt: null, sessionsCutoffAt: m.users.get(id)!.sessionsCutoffAt,
+        }))
       },
       update: async ({ where, data }: { where: { id: string }; data: { sessionsCutoffAt?: Date } }) => {
         const u = m.users.get(where.id)!
@@ -87,10 +102,13 @@ vi.mock("@/lib/prisma", () => {
       findUnique: async ({ where }: { where: { token: string } }) => {
         if (m.failRows.has(where.token)) throw new Error("connection terminated")
         const r = m.rows.get(where.token)
-        return r ? { revoked: r.revoked, lastActiveAt: r.lastActiveAt, userId: r.userId } : null
+        const read = r ? { revoked: r.revoked, lastActiveAt: r.lastActiveAt, userId: r.userId } : null
+        const gate = m.rowGates.get(where.token)
+        if (gate) { m.rowGates.delete(where.token); gate.entered(); await gate.release }
+        return read
       },
       findMany: async ({ where }: { where: Where }) =>
-        [...m.rows].filter(([k, r]) => matches(k, r, where)).map(([token, r]) => ({ token, expiresAt: r.expiresAt })),
+        [...m.rows].filter(([k, r]) => matches(k, r, where)).map(([token, r]) => ({ token, expiresAt: r.expiresAt, revoked: r.revoked, userId: r.userId })),
       createMany: async ({ data }: { data: Array<{ token: string; userId: string; expiresAt: Date }> }) => {
         for (const d of data) if (!m.rows.has(d.token)) m.rows.set(d.token, { userId: d.userId, revoked: false, lastActiveAt: new Date(), expiresAt: d.expiresAt })
         return { count: data.length }
@@ -103,6 +121,7 @@ vi.mock("@/lib/prisma", () => {
     },
     revokedSession: {
       findUnique: async ({ where }: { where: { sid: string } }) => (m.revoked.has(where.sid) ? { sid: where.sid } : null),
+      findMany: async ({ where }: { where: { sid: { in: string[] } } }) => where.sid.in.filter((sid) => m.revoked.has(sid)).map((sid) => ({ sid })),
       createMany: async ({ data }: { data: Array<{ sid: string }> }) => {
         for (const d of data) m.revoked.add(d.sid)
         return { count: data.length }
@@ -127,7 +146,7 @@ vi.mock("@/lib/audit-query", () => ({ resolveAuditAccess: async () => ({ ok: fal
 
 import { NextRequest } from "next/server"
 import { eventBus, BUS_EVENTS, setBusPublisher } from "@/lib/event-bus"
-import { markSessionsEnded, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
+import { forgetSessionKeys, markSessionsEnded, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { startRealtimeBridge } from "@/lib/realtime-bridge"
 import { POST as appLogout } from "@/app/api/auth/app-logout/route"
@@ -139,11 +158,11 @@ const nowSec = () => Math.floor(Date.now() / 1000)
 let n = 0
 
 /** A token for this user with a fresh sid (each test its own, so the per-process cache never carries over). */
-function mint(userId: string, opts: { iat?: number; row?: boolean; sid?: string | null } = {}): { name: string; sid: string | undefined } {
+function mint(userId: string, opts: { iat?: number; row?: boolean; sid?: string | null; version?: number } = {}): { name: string; sid: string | undefined } {
   const name = `t${++n}`
   const sid = opts.sid === null ? undefined : opts.sid ?? `sid-${n}`
   const iat = opts.iat ?? nowSec()
-  m.tokens.set(name, { id: userId, sid, iat, exp: iat + 3600, sessionVersion: 1 })
+  m.tokens.set(name, { id: userId, sid, iat, exp: iat + 3600, sessionVersion: opts.version ?? 1 })
   if (sid && opts.row !== false) m.rows.set(sid, { userId, revoked: false, lastActiveAt: new Date(), expiresAt: new Date(Date.now() + 3600_000) })
   return { name, sid }
 }
@@ -289,11 +308,14 @@ describe("signing a session out closes its live sockets, and only its", () => {
     expect((await attempt(noRow.name)).result).toBe("Invalid session")
   })
 
-  it("a sessionVersion bump (markSessionsEnded) closes every socket of the user but the kept session", async () => {
-    const keep = mint("u-alice")
+  it("a sessionVersion bump (markSessionsEnded) closes the sockets of older-version tokens only", async () => {
     const gone = mint("u-alice")
     const bob = mint("u-bob")
-    const [sKeep, sGone, sBob] = await Promise.all([connected(keep.name), connected(gone.name), connected(bob.name)])
+    const [sGone, sBob] = await Promise.all([connected(gone.name), connected(bob.name)])
+    // The bump (a web password change): this browser's fresh cookie carries the new version.
+    m.users.get("u-alice")!.sessionVersion = 2
+    const keep = mint("u-alice", { version: 2 })
+    const sKeep = await connected(keep.name)
     const [rKeep, rGone, rBob] = [disconnectReason(sKeep), disconnectReason(sGone), disconnectReason(sBob)]
 
     await markSessionsEnded("u-alice", keep.sid)
@@ -394,5 +416,125 @@ describe("the bridge to the other process drops and comes back", () => {
     expect(await rKeep).toBeNull()
     expect((await attempt(t.name)).result).toBe("Invalid session")
     setBusPublisher(null)
+  })
+})
+
+describe("a ledger read that overlaps a sign-out never caches 'live' over it", () => {
+  function gate(key: string) {
+    let entered!: () => void
+    const inRead = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.rowGates.set(key, { entered, release: new Promise<void>((r) => { release = r }) })
+    return { inRead, release }
+  }
+
+  it("revoked in this process while the read was in flight", async () => {
+    const t = mint("u-alice")
+    const tok = m.tokens.get(t.name)!
+    const g = gate(t.sid!)
+    const status = sessionStatus(tok, "u-alice", null)
+    await g.inRead // it has read the row as live and waits
+    await revokeSessionKeys("u-alice", [t.sid!])
+    g.release()
+    expect(await status).toBe("rejected")
+    // The next connection meets the revocation, not a stale "live".
+    expect(await sessionStatus(tok, "u-alice", null)).toBe("rejected")
+    expect((await attempt(t.name)).result).toBe("Invalid session")
+  })
+
+  it("revoked by the other process (its SESSIONS_ENDED arrives) while the read was in flight", async () => {
+    const t = mint("u-alice")
+    const tok = m.tokens.get(t.name)!
+    const g = gate(t.sid!)
+    const status = sessionStatus(tok, "u-alice", null)
+    await g.inRead
+    // The other slot: database written there, the event invalidates here.
+    m.rows.get(t.sid!)!.revoked = true
+    m.revoked.add(t.sid!)
+    forgetSessionKeys([t.sid!])
+    g.release()
+    expect(await status).toBe("rejected")
+    expect((await attempt(t.name)).result).toBe("Invalid session")
+  })
+})
+
+describe("every process re-checks its live sockets on a timer", () => {
+  it(`a sign-out whose event never arrived closes the socket within the bound (${SWEEP_MS} ms × 1.2 here)`, async () => {
+    const t = mint("u-alice")
+    const keep = mint("u-bob")
+    const [s, sKeep] = await Promise.all([connected(t.name), connected(keep.name)]) // cached as live here
+    const [r, rKeep] = [disconnectReason(s, SWEEP_MS * 3), disconnectReason(sKeep, SWEEP_MS * 3)]
+    // Revoked elsewhere; no SESSIONS_ENDED, no bridge reconnect.
+    m.rows.get(t.sid!)!.revoked = true
+    m.revoked.add(t.sid!)
+    expect(await r).toBe("transport close")
+    expect(await rKeep).toBeNull()
+    expect((await attempt(t.name)).result).toBe("Invalid session")
+  })
+
+  it("a re-check that could not read the database is tried again soon, not left until a sign-out", async () => {
+    const t = mint("u-alice")
+    const s = await connected(t.name)
+    m.failSweep = true
+    try {
+      m.rows.get(t.sid!)!.revoked = true
+      m.revoked.add(t.sid!)
+      await new Promise((r) => setTimeout(r, SWEEP_MS * 2))
+      expect(s.connected).toBe(true) // nothing could be read: nothing decided
+    } finally {
+      m.failSweep = false
+    }
+    // Retried every SWEEP_RETRY_MS (~SWEEP_MS / 6) while failing: well before the next regular pass.
+    expect(await disconnectReason(s, SWEEP_MS * 0.7)).toBe("transport close")
+  })
+})
+
+describe("a sign-out names the sessions it ended: a login made after it is left alone", () => {
+  it("'sign out other sessions' does not cancel the handshake of a login made meanwhile", async () => {
+    const keep = mint("u-alice")
+    const sKeep = await connected(keep.name)
+    // A new device signs in just after the revocation's cutoff, its handshake still reading rooms.
+    const fresh = mint("u-alice", { iat: nowSec() + 2 })
+    let entered!: () => void
+    const inRooms = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.roomGates.set("u-alice", { entered, release: new Promise<void>((r) => { release = r }) })
+    try {
+      const pendingAttempt = attempt(fresh.name)
+      await inRooms
+      m.roomGates.delete("u-alice")
+      // Revokes the rows it read before this login's row (simulated: the new row is not among them).
+      const row = m.rows.get(fresh.sid!)!
+      m.rows.delete(fresh.sid!)
+      await revokeOtherSessions("u-alice", keep.sid!)
+      m.rows.set(fresh.sid!, row)
+      release()
+      expect((await pendingAttempt).result).toBe("connected")
+    } finally {
+      m.roomGates.delete("u-alice")
+    }
+    expect(sKeep.connected).toBe(true)
+  })
+
+  it("events heard from the other process close older sessions and spare newer ones", async () => {
+    const old = mint("u-alice", { iat: nowSec() - 60 })
+    const newer = mint("u-alice", { iat: nowSec() + 2 })
+    const [sOld, sNewer] = await Promise.all([connected(old.name), connected(newer.name)])
+    const [rOld, rNewer] = [disconnectReason(sOld), disconnectReason(sNewer)]
+    eventBus.deliverRemote(BUS_EVENTS.SESSIONS_ENDED, { userId: "u-alice", issuedBefore: Date.now(), exceptSid: null })
+    expect(await rOld).toBe("transport close")
+    expect(await rNewer).toBeNull()
+
+    m.users.get("u-alice")!.sessionVersion = 3
+    const v2 = mint("u-alice", { version: 2 })
+    const v3 = mint("u-alice", { version: 3 })
+    m.users.get("u-alice")!.sessionVersion = 2
+    const s2 = await connected(v2.name)
+    m.users.get("u-alice")!.sessionVersion = 3
+    const s3 = await connected(v3.name)
+    const [r2, r3] = [disconnectReason(s2), disconnectReason(s3)]
+    eventBus.deliverRemote(BUS_EVENTS.SESSIONS_ENDED, { userId: "u-alice", belowVersion: 3 })
+    expect(await r2).toBe("transport close")
+    expect(await r3).toBeNull()
   })
 })

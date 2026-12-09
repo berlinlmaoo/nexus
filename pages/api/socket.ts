@@ -11,7 +11,7 @@ import { checkProjectAccess } from "@/lib/rbac"
 import prisma from "@/lib/prisma"
 import { isDeletedAccountEmail } from "@/lib/account-deletion"
 import { sessionVersionRejects } from "@/lib/session-version"
-import { forgetSessionKeys, forgetUserSessions, sessionKeyOf, sessionStatus } from "@/lib/user-sessions"
+import { forgetSessionKeys, forgetUserSessions, sessionKeyOf, sessionStatus, signedOutSessionKeys } from "@/lib/user-sessions"
 import { conversationMemberAccess } from "@/lib/chat-access"
 import { resolveAuditAccess } from "@/lib/audit-query"
 import { isOrgBodPlus, ORG_WORKSPACE_ID } from "@/lib/org"
@@ -46,8 +46,16 @@ export interface NextApiResponseWithSocket extends NextApiResponse {
  *   audit           users who pass resolveAuditAccess, i.e. may open Control Room → Audit
  */
 const AUDIT_ROOM = "audit"
+/**
+ * The periodic re-check of live sockets' sessions (revalidateSessions): a sign-out whose SESSIONS_ENDED never
+ * reached this process closes its sockets within SWEEP_MS × 1.2 (+ SWEEP_RETRY_MS per failed database read).
+ * NEXUS_SESSION_SWEEP_MS overrides the period (tests).
+ */
+const SWEEP_MS = Number(process.env.NEXUS_SESSION_SWEEP_MS) > 0 ? Number(process.env.NEXUS_SESSION_SWEEP_MS) : 60_000
+const SWEEP_RETRY_MS = Math.min(10_000, Math.max(50, Math.round(SWEEP_MS / 6)))
+const SWEEP_BATCH = 500
 /** A handshake in progress, for SESSIONS_ENDED to cancel (io.use below). */
-type PendingHandshake = { userId: string; key: string | null; ended: boolean }
+type PendingHandshake = { userId: string; key: string | null; iat: unknown; version: unknown; ended: boolean }
 /** A burst of audit writes (a bulk action, a reorder) reaches the audit room as one ping. */
 const AUDIT_PING_COALESCE_MS = 250
 /** `attendance-board-changed`: at most one per viewer per this long; the first of a burst waits this short a moment. */
@@ -431,42 +439,78 @@ export function initializeSocketServer(
   /** Handshakes past the token check and not yet registered as sockets (SESSIONS_ENDED cancels them). */
   const handshaking = new Set<PendingHandshake>()
 
-  /** Every connected socket's session, checked again by the rules of the handshake; those that fail are closed. */
+  /**
+   * Every connected socket's session, checked again against the database by the rules of the handshake;
+   * those that fail are closed (the client reconnects and meets the handshake). Batched: per batch of
+   * SWEEP_BATCH sockets one read of their users and two of their sessions (lib/user-sessions.ts
+   * signedOutSessionKeys). Throws when a batch could not be read, after checking the others.
+   */
   async function revalidateSessions(): Promise<number> {
-    const byUser = new Map<string, Socket[]>()
-    for (const socket of io.sockets.sockets.values()) {
-      const userId = socket.data.userId as string | undefined
-      if (!userId) continue
-      const list = byUser.get(userId) ?? []
-      list.push(socket)
-      byUser.set(userId, list)
-    }
+    const sockets = [...io.sockets.sockets.values()].filter((s) => typeof s.data.userId === "string")
     let closed = 0
-    for (const [userId, sockets] of byUser) {
-      let owner: { email: string | null; sessionVersion: number; deactivatedAt: Date | null; sessionsCutoffAt: Date | null } | null
+    let failed: unknown = null
+    for (let i = 0; i < sockets.length; i += SWEEP_BATCH) {
+      const batch = sockets.slice(i, i + SWEEP_BATCH)
       try {
-        owner = await prisma.user.findUnique({
-          where: { id: userId },
-          select: { email: true, sessionVersion: true, deactivatedAt: true, sessionsCutoffAt: true },
+        const userIds = [...new Set(batch.map((s) => s.data.userId as string))]
+        const users = await prisma.user.findMany({
+          where: { id: { in: userIds } },
+          select: { id: true, email: true, sessionVersion: true, deactivatedAt: true, sessionsCutoffAt: true },
         })
-      } catch {
-        continue // unknown: left as it is, the next re-check or sign-out decides
-      }
-      forgetUserSessions(userId, null)
-      for (const socket of sockets) {
-        const token = (socket.data.sessionToken as Record<string, unknown> | undefined) ?? { id: userId }
-        const gone =
-          !owner || isDeletedAccountEmail(owner.email) || !!owner.deactivatedAt ||
-          sessionVersionRejects(token.sessionVersion, owner.sessionVersion) ||
-          (await sessionStatus(token, userId, owner.sessionsCutoffAt)) === "rejected"
-        if (!gone || !socket.connected) continue
-        log.info("session no longer valid on re-check: socket closed", { userId })
-        socket.conn.close()
-        closed++
+        const byId = new Map(users.map((u) => [u.id, u]))
+        const items = batch.flatMap((s) => {
+          const key = s.data.sessionKey as string | null | undefined
+          const iat = (s.data.sessionToken as Record<string, unknown> | undefined)?.iat
+          return key ? [{ key, userId: s.data.userId as string, iat: typeof iat === "number" ? iat : null }] : []
+        })
+        const signedOut = await signedOutSessionKeys(items, new Map(users.map((u) => [u.id, u.sessionsCutoffAt])))
+        for (const socket of batch) {
+          const userId = socket.data.userId as string
+          const owner = byId.get(userId)
+          const token = (socket.data.sessionToken as Record<string, unknown> | undefined) ?? {}
+          const key = socket.data.sessionKey as string | null | undefined
+          const gone =
+            !owner || isDeletedAccountEmail(owner.email) || !!owner.deactivatedAt ||
+            sessionVersionRejects(token.sessionVersion, owner.sessionVersion) ||
+            (key != null && signedOut.has(key))
+          if (!gone || !socket.connected) continue
+          log.info("session no longer valid on re-check: socket closed", { userId })
+          socket.conn.close()
+          closed++
+        }
+      } catch (error) {
+        failed = error
       }
     }
+    if (failed) throw failed
     return closed
   }
+
+  /**
+   * Every process re-checks its own sockets on a timer, so a sign-out reaches them within a bound even when
+   * its SESSIONS_ENDED never arrived (the publishing process lost its bridge connection, a NOTIFY was lost):
+   * every SWEEP_MS (±20 %), and SWEEP_RETRY_MS after a re-check that could not read the database. Also at
+   * once when this process's bridge comes back up (LOCAL_EVENTS.BRIDGE_UP below).
+   */
+  let sweepTimer: ReturnType<typeof setTimeout> | null = null
+  let sweeping: Promise<void> | null = null
+  function scheduleSweep(delay: number) {
+    if (sweepTimer) clearTimeout(sweepTimer)
+    sweepTimer = setTimeout(() => { sweepTimer = null; void sweepNow() }, delay)
+    sweepTimer.unref?.()
+  }
+  function sweepNow(): Promise<void> {
+    if (sweeping) return sweeping
+    sweeping = revalidateSessions()
+      .then(() => scheduleSweep(SWEEP_MS * (0.8 + 0.4 * Math.random())))
+      .catch((error) => {
+        log.warn("session re-check failed; trying again soon", { error: String(error) })
+        scheduleSweep(SWEEP_RETRY_MS)
+      })
+      .finally(() => { sweeping = null })
+    return sweeping
+  }
+  scheduleSweep(SWEEP_MS * (0.8 + 0.4 * Math.random()))
 
   io.use(async (socket, next) => {
     try {
@@ -503,7 +547,7 @@ export function initializeSocketServer(
       await normalizeTokenUserId(token as Record<string, unknown>)
       // From here on a sign-out of this session (SESSIONS_ENDED) cancels the handshake too, not only a
       // socket that has already connected.
-      const pending: PendingHandshake = { userId: token.id as string, key: sessionKeyOf(token), ended: false }
+      const pending: PendingHandshake = { userId: token.id as string, key: sessionKeyOf(token), iat: token.iat, version: token.sessionVersion, ended: false }
       handshaking.add(pending)
       socket.data.pending = pending
       const refuse = (message: string) => { handshaking.delete(pending); next(new Error(message)) }
@@ -773,7 +817,9 @@ export function initializeSocketServer(
   // Sessions signed out (lib/user-sessions.ts endLiveSockets): close their sockets' transport. The client
   // reconnects on its own and passes the handshake again: a session still valid (the browser that just
   // changed its password holds a fresh cookie) is let back in, a signed-out one is refused there.
-  eventBus.on(BUS_EVENTS.SESSIONS_ENDED, (data: { userId?: string; sids?: string[]; exceptSid?: string | null }) => {
+  eventBus.on(BUS_EVENTS.SESSIONS_ENDED, (data: {
+    userId?: string; sids?: string[]; issuedBefore?: number; exceptSid?: string | null; belowVersion?: number; all?: boolean
+  }) => {
     if (!data?.userId) return
     const sids = Array.isArray(data.sids) ? new Set(data.sids) : null
     const exceptSid = data.exceptSid ?? null
@@ -781,13 +827,26 @@ export function initializeSocketServer(
     // database (a revocation made by the other process, or a row-less session behind a cutoff).
     if (sids) forgetSessionKeys([...sids])
     else forgetUserSessions(data.userId, exceptSid)
-    const ended = (key: string | null | undefined) => (sids ? key != null && sids.has(key) : !(exceptSid && key === exceptSid))
+    // Only the sessions the revocation names (lib/user-sessions.ts EndedSessions): a login made after it is
+    // neither closed nor has its handshake cancelled.
+    const ended = (key: string | null | undefined, iat: unknown, version: unknown): boolean => {
+      if (sids) return key != null && sids.has(key)
+      if (typeof data.issuedBefore === "number") {
+        return typeof iat === "number" && iat * 1000 < data.issuedBefore && !(exceptSid && key === exceptSid)
+      }
+      if (typeof data.belowVersion === "number") return sessionVersionRejects(version, data.belowVersion)
+      if (data.all === true) return true
+      // { exceptSid } alone: the shape sent before this one (the other slot during a deploy).
+      if ("exceptSid" in data) return !(exceptSid && key === exceptSid)
+      return false
+    }
     for (const pending of handshaking) {
-      if (pending.userId === data.userId && ended(pending.key)) pending.ended = true
+      if (pending.userId === data.userId && ended(pending.key, pending.iat, pending.version)) pending.ended = true
     }
     for (const socket of io.sockets.sockets.values()) {
       if (socket.data.userId !== data.userId) continue
-      if (!ended(socket.data.sessionKey as string | null | undefined)) continue
+      const token = (socket.data.sessionToken as Record<string, unknown> | undefined) ?? {}
+      if (!ended(socket.data.sessionKey as string | null | undefined, token.iat, token.sessionVersion)) continue
       log.info("session signed out: socket closed", { userId: data.userId })
       socket.conn.close()
     }
@@ -795,9 +854,7 @@ export function initializeSocketServer(
 
   // The bridge to the other process (lib/realtime-bridge.ts) was down: a SESSIONS_ENDED sent meanwhile is
   // lost, so every connected socket's session is checked against the database again once it is back up.
-  eventBus.on(LOCAL_EVENTS.BRIDGE_UP, () => {
-    void revalidateSessions().catch((error) => log.warn("session re-check failed", { error: String(error) }))
-  })
+  eventBus.on(LOCAL_EVENTS.BRIDGE_UP, () => { void sweepNow() })
 
   // A form's builder content changed (live co-editing, lib/form-coedit-server.ts): to its editors' room.
   eventBus.on(BUS_EVENTS.FORM_OPS, (data: { projectId: string; formId: string; payload: unknown }) => {

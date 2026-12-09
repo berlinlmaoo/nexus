@@ -50,13 +50,23 @@ export async function getSocket(): Promise<Socket> {
  * the iOS app does (SIOConnectRefusal).
  */
 const SESSION_REFUSALS = new Set(["Invalid session", "Authentication required"]);
+/** reconnectSocket() was asked while an attempt was in flight: one more attempt once that one ends. */
+let reconnectPending = false;
 function retryTransientRefusals(s: Socket) {
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   s.on("connect", () => {
     attempt = 0;
+    reconnectPending = false;
   });
   s.on("connect_error", (error: Error) => {
+    // The attempt in flight when the password changed may have carried the old cookie and been refused:
+    // try once more now, with the cookie the browser holds now, whatever the refusal said.
+    if (reconnectPending && !s.active && socket === s) {
+      reconnectPending = false;
+      s.connect();
+      return;
+    }
     if (s.active || SESSION_REFUSALS.has(error?.message) || timer) return;
     const delay = Math.min(30_000, 1_000 * 2 ** attempt) * (0.5 + Math.random() / 2);
     attempt += 1;
@@ -73,13 +83,17 @@ function retryTransientRefusals(s: Socket) {
 /**
  * Connect again now, with the cookie the browser holds now. After a password change the server issues a
  * new session and closes this tab's socket (it carried the old one); its own reconnect can race the new
- * cookie and be refused. Does nothing while connected or while the client is already reconnecting itself.
+ * cookie and be refused. Does nothing while connected; while an attempt is in flight, waits for it to end
+ * (connect: done; refused: one more attempt, see retryTransientRefusals).
  */
 export function reconnectSocket() {
-  if (socket && !socket.connected && !socket.active) socket.connect();
+  if (!socket || socket.connected) return;
+  if (socket.active) reconnectPending = true;
+  else socket.connect();
 }
 
 export function disconnectSocket() {
+  reconnectPending = false;
   socket?.disconnect();
   socket = null;
   initPromise = null;

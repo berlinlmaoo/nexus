@@ -134,9 +134,9 @@ export const BUS_EVENTS = {
    */
   COMPLAINT_CHANGED: "complaint-changed",
   /**
-   * Sessions of this user were signed out (logout, Settings > Active sessions, a sessionVersion bump):
-   * { userId, sids } ends the sockets of those sessions, { userId, exceptSid } every socket of the user but
-   * that session's. Server-side only (pages/api/socket.ts); nothing is sent to clients. lib/user-sessions.ts.
+   * Sessions of this user were signed out (logout, Settings > Active sessions, a sessionVersion bump,
+   * offboarding): { userId, ...EndedSessions } (lib/user-sessions.ts) names which, and the socket server
+   * closes their sockets. Server-side only (pages/api/socket.ts); nothing is sent to clients.
    */
   SESSIONS_ENDED: "sessions-ended",
 } as const
