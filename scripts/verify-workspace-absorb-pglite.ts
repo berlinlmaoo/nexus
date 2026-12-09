@@ -1,5 +1,5 @@
-// Verifies the personal-workspace absorb SQL (src/lib/workspace-emptiness.ts and the statements in
-// absorbPersonalWorkspaces, src/lib/workspace-invitations.ts) on PGlite, an in-process Postgres, loaded with the
+// Verifies the delete-on-accept SQL (src/lib/workspace-emptiness.ts and the statements in lockDeletableWorkspace,
+// src/lib/workspace-invitations.ts, plus the DELETE in the accept route) on PGlite, an in-process Postgres, loaded with the
 // full schema. Not part of CI: it needs the prisma CLI and @electric-sql/pglite (already in node_modules via prisma).
 //   npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script > /tmp/nexus-schema.sql
 //   npx tsx scripts/verify-workspace-absorb-pglite.ts /tmp/nexus-schema.sql
@@ -13,11 +13,15 @@ const db = new PGlite()
 let fails = 0
 const check = (name: string, ok: boolean, detail?: unknown) => { console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail !== undefined ? " " + JSON.stringify(detail) : ""}`); if (!ok) fails++ }
 
+// lockDeletableWorkspace + the accept route's DELETE, for exactly one named workspace (protected/invited checks are
+// plain comparisons in TypeScript and are covered by the vitest suite).
 async function absorb(wid: string, uid: string) {
   return db.transaction(async (tx) => {
-    await tx.query(`SELECT "id" FROM "Workspace" WHERE "id" = $1 FOR UPDATE`, [wid])
-    const owner = await tx.query(`SELECT 1 FROM "WorkspaceMember" WHERE "workspaceId" = $1 AND "userId" = $2 AND "role" = 'ONE_ABOVE_ALL'`, [wid, uid])
-    if (owner.rows.length === 0) return { deleted: false, blockers: ["not-sole-owner"] }
+    const ws = (await tx.query(`SELECT "id", "name", "slug" FROM "Workspace" WHERE "id" = $1 FOR UPDATE`, [wid])).rows[0]
+    if (!ws) return { deleted: false, blockers: ["not-found"] }
+    const mine = (await tx.query<{ role: string }>(`SELECT "role" FROM "WorkspaceMember" WHERE "userId" = $1 AND "workspaceId" = $2 FOR SHARE`, [uid, wid])).rows[0]
+    if (!mine) return { deleted: false, blockers: ["not-found"] }
+    if (mine.role !== "ONE_ABOVE_ALL") return { deleted: false, blockers: ["not-sole-owner"] }
     const refs = (await tx.query<WorkspaceReference>(WORKSPACE_REFERENCES_SQL)).rows
     const blockers = (await tx.query<{ table: string }>(workspaceBlockersSql(refs), [wid, uid])).rows.map((r) => r.table)
     if (blockers.length) return { deleted: false, blockers }
@@ -76,6 +80,20 @@ async function main() {
   await db.query(`INSERT INTO "WorkspaceInvitation"(id,"updatedAt","expiresAt","workspaceId","inviteeId","inviterId") VALUES ('i1',now(),now(),$1,'u2','u1')`, [w])
   r = await absorb(w, "u1")
   check("a pending invitation sent from it -> kept", !r.deleted && (await exists(w)) && r.blockers.includes("WorkspaceInvitation"), r)
+
+  const wa = await ws()
+  const wb = await ws()
+  r = await absorb(wa, "u1")
+  check("two empty workspaces: deleting one by id leaves the other", r.deleted && !(await exists(wa)) && (await exists(wb)), r)
+
+  r = await absorb("does-not-exist", "u1")
+  check("unknown id -> nothing deleted", !r.deleted && r.blockers.includes("not-found"), r)
+
+  w = await ws()
+  await db.query(`DELETE FROM "WorkspaceMember" WHERE "workspaceId" = $1`, [w])
+  await db.query(`INSERT INTO "WorkspaceMember"(id,"userId","workspaceId",role) VALUES ('m-foreign','u2',$1,'ONE_ABOVE_ALL')`, [w])
+  r = await absorb(w, "u1")
+  check("someone else's workspace -> kept", !r.deleted && (await exists(w)) && r.blockers.includes("not-found"), r)
 
   console.log(fails ? `${fails} FAILED` : "ALL PASSED")
   process.exit(fails ? 1 : 0)

@@ -8,22 +8,34 @@ import { syncUserRoomsSafe } from "@/lib/chat-membership"
 import { ensureUserInPrimaryWorkspaceTeam, isPrimaryWorkspace } from "@/lib/primary-team"
 import { syncTeamMemberAccess } from "@/lib/team-sync"
 import {
-  absorbPersonalWorkspaces, canAssignWorkspaceRole, invitationChangedBody, isInvitationExpired, parseInvitationVersion,
-  VERSION_REQUIRED, workspaceTier, type LockedInvitation,
+  canAssignWorkspaceRole, invitationChangedBody, isInvitationExpired, lockDeletableWorkspace, parseInvitationVersion,
+  VERSION_REQUIRED, workspaceTier, type DeleteWorkspaceIneligible, type LockedInvitation,
 } from "@/lib/workspace-invitations"
 
 /**
  * POST /api/workspaces/invitations/[invitationId]/accept: the invitee joins (security fix, owner 9 Dec 2026).
- * Body: { version: number, absorbPersonalWorkspace?: boolean }. `version` is the one the invitee was shown (from
- * GET /api/workspaces/invitations); a re-invite since then bumps it and the accept is refused with 409
- * INVITATION_CHANGED, so nobody accepts a role they never saw. absorbPersonalWorkspace is the invitee's OWN choice
- * (see absorbPersonalWorkspaces). Only the invitee can accept; anyone else gets 404, the same as for an invitation
- * that does not exist, so ids cannot be probed.
  *
- * Everything that decides the outcome is read inside one transaction under row locks: the invitation (FOR UPDATE,
- * so a concurrent re-invite/cancel waits) and the inviter's membership (FOR SHARE, so a concurrent demotion waits).
- * The role written is the role of the version the invitee accepted.
+ * Body: { version: number, deleteWorkspaceId?: string }
+ *  - `version`: the one the invitee was shown (GET /api/workspaces/invitations). A re-invite since then bumps it and
+ *    the accept is refused with 409 INVITATION_CHANGED, so nobody accepts a role they never saw.
+ *  - `deleteWorkspaceId`: the ONE workspace the invitee agreed to delete on the accept screen (one of the invitation's
+ *    `deletableWorkspaces`). Only that workspace is ever deleted, and only if, under lock, it is still theirs (One Above
+ *    All), empty, not protected and not the invited one. Otherwise 409 DELETE_WORKSPACE_NOT_ELIGIBLE and NOTHING
+ *    happens: no deletion and no accept. The old boolean `absorbPersonalWorkspace` is refused (400), because it did
+ *    not say which workspace the user agreed to lose.
+ *
+ * Only the invitee can accept; anyone else gets 404, the same as for an invitation that does not exist.
+ * Everything is decided and written in one transaction: the invitation is read FOR UPDATE, the inviter's membership
+ * FOR SHARE, the workspace to delete FOR UPDATE; the role written is the role of the version accepted.
  */
+const INELIGIBLE_MESSAGE: Record<DeleteWorkspaceIneligible, string> = {
+  "not-found": "That workspace was not found.",
+  "not-owner": "You can only delete a workspace you are One Above All of.",
+  "invited-workspace": "You cannot delete the workspace you are joining.",
+  protected: "This workspace cannot be deleted.",
+  "not-empty": "That workspace is not empty any more, so it was not deleted. Nothing was changed; accept again without deleting it, or empty it first.",
+}
+
 export async function POST(req: NextRequest, { params }: { params: Promise<{ invitationId: string }> }) {
   try {
     const session = await auth()
@@ -37,7 +49,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ inv
     } catch {
       // No body: treated as no version.
     }
-    const absorbRequested = body.absorbPersonalWorkspace === true
 
     const inv = await prisma.workspaceInvitation.findUnique({
       where: { id: invitationId },
@@ -47,12 +58,25 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ inv
     const seen = parseInvitationVersion(body.version)
     if (seen == null) return NextResponse.json(VERSION_REQUIRED, { status: 400 })
 
+    const rawDelete = body.deleteWorkspaceId
+    if (rawDelete !== undefined && rawDelete !== null && (typeof rawDelete !== "string" || !rawDelete.trim() || rawDelete.length > 64)) {
+      return NextResponse.json({ error: "deleteWorkspaceId must be a workspace id.", code: "INVALID_DELETE_WORKSPACE_ID" }, { status: 400 })
+    }
+    const deleteWorkspaceId = typeof rawDelete === "string" ? rawDelete.trim() : null
+    if (body.absorbPersonalWorkspace === true && !deleteWorkspaceId) {
+      return NextResponse.json({ error: "Say which workspace to delete: send deleteWorkspaceId (from the invitation's deletableWorkspaces).", code: "DELETE_WORKSPACE_ID_REQUIRED" }, { status: 400 })
+    }
+
     type Outcome =
       | { kind: "answered"; status: string }
       | { kind: "changed"; version: number }
       | { kind: "expired" }
       | { kind: "invalid" }
-      | { kind: "ok"; member: { id: string; role: string; attendanceRole: string; joinedAt: Date }; role: string; attendanceRole: string; inviterId: string }
+      | { kind: "ineligible"; reason: DeleteWorkspaceIneligible }
+      | {
+          kind: "ok"; member: { id: string; role: string; attendanceRole: string; joinedAt: Date }; role: string; attendanceRole: string
+          inviterId: string; deleted: { id: string; name: string } | null
+        }
 
     const outcome: Outcome = await prisma.$transaction(async (tx): Promise<Outcome> => {
       const rows = await tx.$queryRaw<LockedInvitation[]>`
@@ -73,6 +97,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ inv
         return { kind: "invalid" }
       }
 
+      // Decided before anything is written: an ineligible workspace means no accept and no deletion.
+      let toDelete: { id: string; name: string } | null = null
+      if (deleteWorkspaceId) {
+        const d = await lockDeletableWorkspace(tx, userId, deleteWorkspaceId, cur.workspaceId)
+        if (!d.ok) return { kind: "ineligible", reason: d.reason }
+        toDelete = d.workspace
+      }
+
       await tx.workspaceInvitation.update({ where: { id: cur.id }, data: { status: "ACCEPTED", respondedAt: new Date(), version: { increment: 1 } } })
       const existing = await tx.workspaceMember.findUnique({
         where: { userId_workspaceId: { userId, workspaceId: cur.workspaceId } },
@@ -80,17 +112,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ inv
       const member = existing ?? await tx.workspaceMember.create({
         data: { userId, workspaceId: cur.workspaceId, role: cur.role, attendanceRole: cur.attendanceRole },
       })
-      return { kind: "ok", member, role: cur.role, attendanceRole: cur.attendanceRole, inviterId: cur.inviterId }
+      if (toDelete) {
+        // Exactly the one workspace the user named, still locked and still checked.
+        const n = await tx.$executeRaw`DELETE FROM "Workspace" WHERE "id" = ${toDelete.id}`
+        if (n !== 1) throw new Error(`workspace ${toDelete.id} vanished under lock`)
+      }
+      return { kind: "ok", member, role: cur.role, attendanceRole: cur.attendanceRole, inviterId: cur.inviterId, deleted: toDelete }
     })
 
     if (outcome.kind === "answered") return NextResponse.json({ error: "This invitation was already answered or cancelled", status: outcome.status }, { status: 409 })
     if (outcome.kind === "changed") return NextResponse.json(invitationChangedBody(outcome.version), { status: 409 })
     if (outcome.kind === "expired") return NextResponse.json({ error: "This invitation has expired. Ask for a new one.", status: "expired" }, { status: 410 })
     if (outcome.kind === "invalid") return NextResponse.json({ error: "This invitation is no longer valid. Ask for a new one.", status: "cancelled" }, { status: 409 })
-
-    const { absorbed, kept } = absorbRequested
-      ? await absorbPersonalWorkspaces(userId, inv.workspaceId)
-      : { absorbed: [] as string[], kept: [] as string[] }
+    if (outcome.kind === "ineligible") {
+      return NextResponse.json({ error: INELIGIBLE_MESSAGE[outcome.reason], code: "DELETE_WORKSPACE_NOT_ELIGIBLE", reason: outcome.reason }, { status: 409 })
+    }
 
     // What the Control Room add did on join: the primary workspace puts everyone in its primary team.
     let joinedPrimaryTeam = false
@@ -109,7 +145,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ inv
 
     logAudit({
       action: "create", entityType: "workspace_member", entityId: outcome.member.id, entityName: inv.workspace.name, userId, request: req,
-      metadata: { invitationId: inv.id, inviterId: outcome.inviterId, role: outcome.role, attendanceRole: outcome.attendanceRole, workspaceId: inv.workspaceId, version: seen, ...(absorbed.length ? { absorbedWorkspaces: absorbed } : {}), ...(kept.length ? { keptWorkspaces: kept } : {}) },
+      metadata: { invitationId: inv.id, inviterId: outcome.inviterId, role: outcome.role, attendanceRole: outcome.attendanceRole, workspaceId: inv.workspaceId, version: seen, ...(outcome.deleted ? { deletedWorkspace: outcome.deleted } : {}) },
     })
 
     return NextResponse.json({
@@ -117,8 +153,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ inv
       workspaceId: inv.workspaceId,
       workspaceName: inv.workspace.name,
       member: { id: outcome.member.id, userId, role: outcome.member.role, attendanceRole: outcome.member.attendanceRole, joinedAt: outcome.member.joinedAt },
-      absorbed,
-      kept,
+      deletedWorkspace: outcome.deleted,
       joinedPrimaryTeam,
     })
   } catch (error) {

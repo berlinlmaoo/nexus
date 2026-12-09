@@ -1,6 +1,6 @@
 import prisma from "@/lib/prisma"
 import { WORKSPACE_HIERARCHY } from "@/lib/rbac"
-import type { AttendanceRole, WorkspaceRole } from "@/generated/prisma/client"
+import type { AttendanceRole, Prisma, WorkspaceRole } from "@/generated/prisma/client"
 import { logAudit } from "@/lib/audit"
 import { notifyWorkspaceInvitation } from "@/lib/notification-service"
 import { sendEmail, workspaceInvitationEmail } from "@/lib/email"
@@ -42,53 +42,71 @@ export function canAssignWorkspaceRole(tier: number, targetRole: string): boolea
 /**
  * Accounts that sign up WITHOUT a workspace code get a personal workspace (register/verify, One Above All there), and
  * every path that picks the active workspace uses the oldest joinedAt. So joining another workspace changes nothing
- * they see unless the personal one goes. Only ever called on the invitee's own accept, with their own
- * absorbPersonalWorkspace: true (it used to run on the inviter's say-so).
+ * they see unless the personal one goes. The invitee may therefore ask, when accepting, for ONE workspace to be
+ * deleted: the one the accept screen named (`deleteWorkspaceId`). Consent is bound to that id; no other workspace is
+ * ever touched (PR #8 review round 4: a boolean let one "yes" delete every empty workspace the user owned).
  *
- * Deleting a workspace is irreversible and cascades into every table that references it, so (ARGUS review of PR #8)
- * only one the invitee SOLELY OWNS and that holds NOTHING ELSE is deleted:
- *  - candidates: they are its One Above All, and it is neither the company workspace nor the primary one;
- *  - each is deleted in its own transaction that first locks the Workspace row FOR UPDATE. Any concurrent insert into
- *    a table with a foreign key to it needs a key-share lock on that row, so it waits for our commit (and then fails
- *    on the missing workspace) instead of being deleted with it;
- *  - under that lock, the tables referencing "Workspace" are read from the database's own foreign keys
- *    (lib/workspace-emptiness.ts), not from a hand-kept list, and the workspace is deleted only if none of them
- *    holds a row for it apart from the invitee's own One Above All membership.
- * Anything else, or any error, keeps the workspace and reports it in `kept`.
+ * Deleting is irreversible and cascades into every table that references the workspace, so it must be:
+ *  - not the invited workspace, not the company workspace, not the primary workspace;
+ *  - one where the accepting user is One Above All;
+ *  - empty: no row in any table with a foreign key to "Workspace" (read from pg_constraint, lib/workspace-emptiness.ts)
+ *    apart from the user's own One Above All membership.
+ * `lockDeletableWorkspace` checks all of that inside the accept transaction after locking the Workspace row FOR UPDATE
+ * (a concurrent insert into any referencing table waits for the commit), so the conditions still hold when the
+ * DELETE runs in the same transaction.
  */
-export async function absorbPersonalWorkspaces(userId: string, keepWorkspaceId: string): Promise<{ absorbed: string[]; kept: string[] }> {
-  const absorbed: string[] = []
-  const kept: string[] = []
-  const others = await prisma.workspaceMember.findMany({
-    where: { userId, workspaceId: { not: keepWorkspaceId } },
+export type DeleteWorkspaceIneligible = "not-found" | "not-owner" | "invited-workspace" | "protected" | "not-empty"
+
+type RawClient = Pick<Prisma.TransactionClient, "$queryRaw" | "$queryRawUnsafe">
+
+async function workspaceBlockers(db: Pick<Prisma.TransactionClient, "$queryRawUnsafe">, workspaceId: string, userId: string): Promise<string[]> {
+  const refs = await db.$queryRawUnsafe<WorkspaceReference[]>(WORKSPACE_REFERENCES_SQL)
+  const rows = await db.$queryRawUnsafe<Array<{ table: string }>>(workspaceBlockersSql(refs), workspaceId, userId)
+  return rows.map((r) => r.table)
+}
+
+function isProtectedWorkspace(w: { id: string; name: string; slug: string }): boolean {
+  return w.id === ORG_WORKSPACE_ID || isPrimaryWorkspace(w)
+}
+
+/** Inside a transaction: lock `workspaceId` and decide whether `userId` may delete it now. Writes nothing. */
+export async function lockDeletableWorkspace(
+  tx: RawClient, userId: string, workspaceId: string, invitedWorkspaceId: string,
+): Promise<{ ok: true; workspace: { id: string; name: string } } | { ok: false; reason: DeleteWorkspaceIneligible; blockers?: string[] }> {
+  if (workspaceId === invitedWorkspaceId) return { ok: false, reason: "invited-workspace" }
+  const ws = (await tx.$queryRaw<Array<{ id: string; name: string; slug: string }>>`
+    SELECT "id", "name", "slug" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`)[0]
+  if (!ws) return { ok: false, reason: "not-found" }
+  const mine = (await tx.$queryRaw<Array<{ role: string }>>`
+    SELECT "role" FROM "WorkspaceMember" WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} FOR SHARE`)[0]
+  // Not a member at all: the same answer as a workspace that does not exist, so ids cannot be probed.
+  if (!mine) return { ok: false, reason: "not-found" }
+  if (mine.role !== "ONE_ABOVE_ALL") return { ok: false, reason: "not-owner" }
+  if (isProtectedWorkspace(ws)) return { ok: false, reason: "protected" }
+  const blockers = await workspaceBlockers(tx, workspaceId, userId)
+  if (blockers.length > 0) return { ok: false, reason: "not-empty", blockers }
+  return { ok: true, workspace: { id: ws.id, name: ws.name } }
+}
+
+/**
+ * The workspaces the accept screen may offer to delete for `userId` (no lock: advisory, the accept re-checks under
+ * lock). Each is one they are One Above All of, not protected, and empty right now.
+ */
+export async function deletableWorkspacesOf(userId: string): Promise<Array<{ id: string; name: string }>> {
+  const rows = await prisma.workspaceMember.findMany({
+    where: { userId },
     select: { role: true, workspace: { select: { id: true, name: true, slug: true } } },
   })
-  for (const o of others) {
-    const w = o.workspace
-    if (o.role !== "ONE_ABOVE_ALL" || w.id === ORG_WORKSPACE_ID || isPrimaryWorkspace(w)) { kept.push(w.name); continue }
+  const out: Array<{ id: string; name: string }> = []
+  for (const r of rows) {
+    if (r.role !== "ONE_ABOVE_ALL" || isProtectedWorkspace(r.workspace)) continue
     try {
-      const outcome = await prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${w.id} FOR UPDATE`
-        const owner = await tx.$queryRaw<unknown[]>`
-          SELECT 1 FROM "WorkspaceMember" WHERE "workspaceId" = ${w.id} AND "userId" = ${userId} AND "role" = 'ONE_ABOVE_ALL'`
-        if (owner.length === 0) return { deleted: false, blockers: ["not-sole-owner"] }
-        const refs = await tx.$queryRawUnsafe<WorkspaceReference[]>(WORKSPACE_REFERENCES_SQL)
-        const blockers = await tx.$queryRawUnsafe<Array<{ table: string }>>(workspaceBlockersSql(refs), w.id, userId)
-        if (blockers.length > 0) return { deleted: false, blockers: blockers.map((b) => b.table) }
-        const n = await tx.$executeRaw`DELETE FROM "Workspace" WHERE "id" = ${w.id}`
-        return { deleted: n === 1, blockers: [] as string[] }
-      })
-      if (outcome.deleted) absorbed.push(w.name)
-      else {
-        kept.push(w.name)
-        console.info("[invitations] personal workspace kept, not empty", w.id, outcome.blockers)
-      }
+      if ((await workspaceBlockers(prisma, r.workspace.id, userId)).length === 0) out.push({ id: r.workspace.id, name: r.workspace.name })
     } catch (e) {
-      console.error("[invitations] personal workspace not deleted, kept", w.id, e)
-      kept.push(w.name)
+      console.error("[invitations] emptiness check failed; not offering the workspace", r.workspace.id, e)
     }
   }
-  return { absorbed, kept }
+  return out
 }
 
 /**
@@ -149,7 +167,7 @@ export async function inviteExistingAccount(opts: {
 }
 
 /** What the invitee sees of their own invitation. */
-export function inviteeView(inv: {
+export function inviteeView(deletable: Array<{ id: string; name: string }>, inv: {
   id: string; version: number; role: string; attendanceRole: string; status: string; absorbPersonalWorkspace: boolean
   createdAt: Date; expiresAt: Date
   workspace: { id: string; name: string }
@@ -166,6 +184,8 @@ export function inviteeView(inv: {
     status: inv.status,
     /** The inviter suggested moving out of an empty personal workspace; the invitee decides on accept. */
     suggestAbsorbPersonalWorkspace: inv.absorbPersonalWorkspace,
+    /** Workspaces the accept screen may offer to delete (send one id as `deleteWorkspaceId`). Never the invited one. */
+    deletableWorkspaces: deletable.filter((w) => w.id !== inv.workspace.id),
     inviter: { id: inv.inviter.id, name: inv.inviter.name, avatar: inv.inviter.avatar },
     createdAt: inv.createdAt,
     expiresAt: inv.expiresAt,

@@ -36,8 +36,6 @@ const db = vi.hoisted(() => ({
   emails: [] as Array<{ to: string; subject: string }>,
   projects: [] as Array<{ id: string; workspaceId: string }>,
   teamProjects: [] as Array<{ teamId: string; projectId: string }>,
-  /** Runs right after absorbPersonalWorkspaces has read the candidates: a concurrent write landing in that gap. */
-  afterAbsorbScan: null as null | (() => void),
   /** Rows in other tables with a foreign key to Workspace (Goal, DocTemplate, ...), by table name. */
   content: [] as Array<{ table: string; workspaceId: string }>,
   testNo: 0,
@@ -148,7 +146,6 @@ vi.mock("@/lib/prisma", () => {
             workspace: { ...w, _count: { members: db.members.filter((y) => y.workspaceId === w.id).length, projects: w.projects, teams: w.teams, attendanceRecords: w.attendanceRecords, vaultItems: w.vaultItems } },
           }
         })
-        if ((where.workspaceId as { not?: string } | undefined)?.not && db.afterAbsorbScan) { db.afterAbsorbScan(); db.afterAbsorbScan = null }
         return rows
       },
       create: async ({ data }: { data: { userId: string; workspaceId: string; role: string; attendanceRole?: string } }) => {
@@ -249,7 +246,10 @@ vi.mock("@/lib/prisma", () => {
         const m = db.members.find((x) => x.userId === uid && x.workspaceId === wid)
         return m ? [{ role: m.role }] : []
       }
-      if (sql.includes('FROM "Workspace"') && sql.includes("FOR UPDATE")) return []
+      if (sql.includes('FROM "Workspace"') && sql.includes("FOR UPDATE")) {
+        const w = db.workspaces.find((x) => x.id === values[0])
+        return w ? [{ id: w.id, name: w.name, slug: w.id }] : []
+      }
       if (sql.includes('FROM "WorkspaceMember"') && sql.includes("ONE_ABOVE_ALL")) {
         const [wid, uid] = values as string[]
         return db.members.some((m) => m.workspaceId === wid && m.userId === uid && m.role === "ONE_ABOVE_ALL") ? [{ "?column?": 1 }] : []
@@ -342,7 +342,6 @@ beforeEach(() => {
   db.teamMembers = []
   db.projects = []
   db.teamProjects = []
-  db.afterAbsorbScan = null
   db.content = []
   db.testNo++
   // The attacker: a self-signup, One Above All of their own (fresh) workspace.
@@ -461,16 +460,16 @@ describe("the invitee answers", () => {
     expect(res.status).toBe(200)
     expect(db.members.find((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")?.role).toBe("MANAGER")
     expect(inv.status).toBe("ACCEPTED")
-    // Without the invitee's own absorb choice the personal workspace stays.
+    // Without a deleteWorkspaceId nothing is deleted.
     expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
     expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(409)
   })
 
-  it("accept absorbs the empty personal workspace only when the invitee asks", async () => {
+  it("accept deletes the empty personal workspace only when the invitee names it", async () => {
     await inviteVictim()
     as("victim")
-    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
-    expect(body.absorbed).toEqual(["Victim's workspace"])
+    const body = await (await accept(json("POST", "/x", { version: 1, deleteWorkspaceId: "ws-victim" }), params(db.invitations[0].id))).json()
+    expect(body.deletedWorkspace).toEqual({ id: "ws-victim", name: "Victim's workspace" })
     expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(false)
   })
 
@@ -717,68 +716,99 @@ describe("an invitation's version: nobody accepts a role they never saw", () => 
   })
 })
 
-describe("absorbing a personal workspace never deletes what is not provably empty and solely the invitee's", () => {
-  it("content added after the scan keeps the workspace", async () => {
-    await inviteVictim()
-    db.afterAbsorbScan = () => { db.projects.push({ id: "p-late", workspaceId: "ws-victim" }); db.workspaces.find((w) => w.id === "ws-victim")!.projects = 1 }
-    as("victim")
-    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
-    expect(body.absorbed).toEqual([])
-    expect(body.kept).toEqual(["Victim's workspace"])
-    expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
-  })
+const acceptDeleting = (deleteWorkspaceId: unknown, extra: Record<string, unknown> = {}) =>
+  accept(json("POST", "/x", { version: 1, deleteWorkspaceId, ...extra }), params(db.invitations[0].id))
+const joined = () => db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")
+const exists = (wid: string) => db.workspaces.some((w) => w.id === wid)
 
-  it("a member who joined after the scan keeps the workspace", async () => {
-    await inviteVictim()
-    db.afterAbsorbScan = () => { addMember("other", "ws-victim", "STAFF") }
-    as("victim")
-    await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))
-    expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
-    expect(db.members.some((m) => m.userId === "other" && m.workspaceId === "ws-victim")).toBe(true)
-  })
-
-  it("a workspace the invitee does not own (not One Above All there) is never deleted", async () => {
-    addWorkspace("ws-lonely", "Somebody else's empty workspace"); addMember("victim", "ws-lonely", "STAFF")
+describe("deleting a workspace on accept: consent is bound to the one workspace id the user was shown", () => {
+  it("with two empty personal workspaces, consent for one deletes only that one", async () => {
+    addWorkspace("ws-victim-2", "Victim's second workspace"); addMember("victim", "ws-victim-2", "ONE_ABOVE_ALL")
     await inviteVictim()
     as("victim")
-    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
-    expect(db.workspaces.some((w) => w.id === "ws-lonely")).toBe(true)
-    expect(body.kept).toContain("Somebody else's empty workspace")
-    expect(body.absorbed).toEqual(["Victim's workspace"])
+    const listed = (await (await myInvitations()).json()).invitations[0]
+    expect(listed.deletableWorkspaces).toEqual([
+      { id: "ws-victim", name: "Victim's workspace" },
+      { id: "ws-victim-2", name: "Victim's second workspace" },
+    ])
+    const res = await acceptDeleting("ws-victim-2")
+    expect(res.status).toBe(200)
+    expect((await res.json()).deletedWorkspace).toEqual({ id: "ws-victim-2", name: "Victim's second workspace" })
+    expect(exists("ws-victim-2")).toBe(false)
+    expect(exists("ws-victim")).toBe(true)
+    expect(joined()).toBe(true)
   })
 
-  it("the company workspace is never absorbed", async () => {
-    db.members = db.members.filter((m) => m.userId !== "victim")
-    db.workspaces = db.workspaces.filter((w) => w.id !== "ws-victim")
-    addWorkspace("ws-org", "Company"); addMember("victim", "ws-org", "ONE_ABOVE_ALL")
+  it("the old boolean is refused: it does not say which workspace, so nothing is deleted and nobody joins", async () => {
     await inviteVictim()
     as("victim")
-    await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))
-    expect(db.workspaces.some((w) => w.id === "ws-org")).toBe(true)
+    const res = await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe("DELETE_WORKSPACE_ID_REQUIRED")
+    expect(exists("ws-victim")).toBe(true)
+    expect(joined()).toBe(false)
+    expect(db.invitations[0].status).toBe("PENDING")
   })
-})
 
-describe("an absorbed workspace must hold nothing at all: every table with a foreign key to Workspace counts", () => {
-  for (const table of ["Goal", "DocTemplate"]) {
-    it(`a personal workspace holding only a ${table} is kept`, async () => {
-      db.content.push({ table, workspaceId: "ws-victim" })
+  const refusals: Array<[string, () => void, string, string]> = [
+    ["someone else's workspace (not a member)", () => {}, "ws-other", "not-found"],
+    ["a workspace that does not exist", () => {}, "ws-nope", "not-found"],
+    ["the workspace being joined", () => {}, "ws-attacker", "invited-workspace"],
+    ["a workspace the invitee is only Staff in", () => { addWorkspace("ws-lonely", "Lonely"); addMember("victim", "ws-lonely", "STAFF") }, "ws-lonely", "not-owner"],
+    ["the company workspace", () => { addWorkspace("ws-org", "Company"); addMember("victim", "ws-org", "ONE_ABOVE_ALL") }, "ws-org", "protected"],
+    ["a workspace with another member", () => { addMember("other", "ws-victim", "STAFF") }, "ws-victim", "not-empty"],
+    ["a workspace holding a project", () => { db.projects.push({ id: "p-1", workspaceId: "ws-victim" }) }, "ws-victim", "not-empty"],
+    ["a workspace holding only a Goal", () => { db.content.push({ table: "Goal", workspaceId: "ws-victim" }) }, "ws-victim", "not-empty"],
+    ["a workspace holding only a DocTemplate", () => { db.content.push({ table: "DocTemplate", workspaceId: "ws-victim" }) }, "ws-victim", "not-empty"],
+  ]
+  for (const [what, setup, wid, reason] of refusals) {
+    it(`refuses ${what}: no deletion, no accept`, async () => {
+      setup()
       await inviteVictim()
+      const before = db.workspaces.map((w) => w.id).sort()
       as("victim")
-      const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
-      expect(body.absorbed).toEqual([])
-      expect(body.kept).toEqual(["Victim's workspace"])
-      expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
-      expect(db.content).toEqual([{ table, workspaceId: "ws-victim" }])
+      const res = await acceptDeleting(wid)
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({ code: "DELETE_WORKSPACE_NOT_ELIGIBLE", reason, error: expect.any(String) })
+      expect(db.workspaces.map((w) => w.id).sort()).toEqual(before)
+      expect(joined()).toBe(false)
+      expect(db.invitations[0].status).toBe("PENDING")
+      expect(db.invitations[0].version).toBe(1)
     })
   }
 
-  it("a truly empty one is still absorbed", async () => {
+  it("content added after the list was shown makes the accept refuse, deleting nothing", async () => {
     await inviteVictim()
     as("victim")
-    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
-    expect(body.absorbed).toEqual(["Victim's workspace"])
+    const listed = (await (await myInvitations()).json()).invitations[0]
+    expect(listed.deletableWorkspaces.map((w: { id: string }) => w.id)).toEqual(["ws-victim"])
+    db.content.push({ table: "Goal", workspaceId: "ws-victim" })
+    const res = await acceptDeleting("ws-victim")
+    expect(res.status).toBe(409)
+    expect(exists("ws-victim")).toBe(true)
+    expect(joined()).toBe(false)
   })
 
+  it("the list never offers a workspace with content, the company one, or one the invitee does not own", async () => {
+    db.content.push({ table: "DocTemplate", workspaceId: "ws-victim" })
+    addWorkspace("ws-org", "Company"); addMember("victim", "ws-org", "ONE_ABOVE_ALL")
+    addWorkspace("ws-lonely", "Lonely"); addMember("victim", "ws-lonely", "STAFF")
+    await inviteVictim()
+    as("victim")
+    expect((await (await myInvitations()).json()).invitations[0].deletableWorkspaces).toEqual([])
+  })
+
+  it("a malformed deleteWorkspaceId is refused before anything happens", async () => {
+    await inviteVictim()
+    as("victim")
+    const res = await acceptDeleting(42)
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe("INVALID_DELETE_WORKSPACE_ID")
+    expect(joined()).toBe(false)
+  })
+})
+
+describe("every table with a foreign key to Workspace counts towards emptiness", () => {
   it("the blockers query covers every reference it is given, including tables added later", () => {
     const sql = workspaceBlockersSql([
       { table: '"WorkspaceMember"', column: '"workspaceId"' },
