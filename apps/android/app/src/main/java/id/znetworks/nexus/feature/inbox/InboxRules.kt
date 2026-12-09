@@ -24,7 +24,7 @@ object InboxRules {
             t.startsWith("complaint") -> Mark.TICKET
             t == "submission_status" || t == "doc_mention" -> Mark.DOCUMENT
             t.startsWith("quest") -> Mark.QUEST
-            t.startsWith("member_") || t.startsWith("group_") -> Mark.MEMBERSHIP
+            t == "workspace_invite" || t.startsWith("member_") || t.startsWith("group_") -> Mark.MEMBERSHIP
             t == "status_update" -> Mark.STATUS
             else -> Mark.BELL
         }

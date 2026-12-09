@@ -214,23 +214,24 @@ class NexusMessagingService : FirebaseMessagingService() {
         // Fetched here (FCM's worker thread) with a short timeout; any failure falls back to text.
         val picture = d["image"]?.takeIf { it.startsWith("https://") }?.let { PushPicture.fetch(it) }
         show(this, title, body, type, d["meetingId"]?.let { "/meetings/$it" } ?: d["link"], d["taskId"], d["projectId"], d["category"], d["notificationId"],
-            PushManager.channelFor(type, d["channel"] ?: message.notification?.channelId), picture)
+            PushManager.channelFor(type, d["channel"] ?: message.notification?.channelId), picture, invitationId = d["invitationId"])
     }
 
     companion object {
         fun show(
             context: Context, title: String, body: String, type: String?, link: String?, taskId: String?, projectId: String?,
-            category: String?, notificationId: String?, channel: String, picture: android.graphics.Bitmap? = null,
+            category: String?, notificationId: String?, channel: String, picture: android.graphics.Bitmap? = null, invitationId: String? = null,
         ) {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) return
             PushManager.ensureChannels(context)
-            val id = (notificationId ?: "$type|$link|$title").hashCode()
+            val id = (notificationId ?: "$type|$link|$title|${invitationId.orEmpty()}").hashCode()
             val tap = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(MainActivity.EXTRA_TYPE, type).putExtra(MainActivity.EXTRA_LINK, link)
                 .putExtra(MainActivity.EXTRA_TASK_ID, taskId).putExtra(MainActivity.EXTRA_PROJECT_ID, projectId)
                 .putExtra(MainActivity.EXTRA_NOTIFICATION_ID, notificationId)
+                .putExtra(MainActivity.EXTRA_INVITATION_ID, invitationId)
             val builder = NotificationCompat.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_stat_nexus)
                 .setContentTitle(title)

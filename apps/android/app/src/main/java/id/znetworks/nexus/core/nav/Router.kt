@@ -17,6 +17,7 @@ sealed interface Target {
     data class Attendance(val requestId: String? = null, val offsiteId: String? = null, val permitToday: Boolean = false,
         val date: String? = null, val trailRecordId: String? = null, val memberId: String? = null, val bonusId: String? = null) : Target
     data object Inbox : Target
+    data class Invitations(val invitationId: String? = null) : Target
     data object Reminders : Target
     data class Meetings(val projectId: String? = null) : Target
     data class Meeting(val id: String) : Target
@@ -72,7 +73,11 @@ object Links {
      * Push/inbox precedence (iOS AppRouter.openNotification): taskId → projectId → http link →
      * link path → keyword fallback on `type`, finally Inbox. Unknown types never break routing.
      */
-    fun forNotification(type: String?, link: String?, taskId: String?, projectId: String?, meetingId: String? = null): Target {
+    fun forNotification(type: String?, link: String?, taskId: String?, projectId: String?, meetingId: String? = null, invitationId: String? = null): Target {
+        if (!invitationId.isNullOrBlank()) return Target.Invitations(invitationId)
+        if (type.equals("workspace_invite", ignoreCase = true)) {
+            return link?.let(::parse) as? Target.Invitations ?: Target.Invitations()
+        }
         if (!meetingId.isNullOrBlank()) return Target.Meeting(meetingId)
         if (type?.startsWith("meeting_notes_") == true && !link.isNullOrBlank()) parse(link)?.let { return it }
         if (!taskId.isNullOrBlank()) return Target.Task(taskId)
@@ -131,6 +136,7 @@ object Links {
                 else -> Target.Attendance()
             }
             p == "/inbox" -> Target.Inbox
+            p == "/invitations" -> Target.Invitations(q["id"]?.takeIf { it.isNotBlank() })
             p == "/projects" -> Target.Tab("projects")
             p == "/tasks" || p == "/my-tasks" -> Target.Tab("tasks")
             // The deeper id wins: /projects/<p>/tasks/<t> is the task.

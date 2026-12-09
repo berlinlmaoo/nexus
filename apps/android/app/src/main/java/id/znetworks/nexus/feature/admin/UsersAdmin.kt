@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.znetworks.nexus.NexusApplication
 import id.znetworks.nexus.R
+import id.znetworks.nexus.feature.invitations.inviteMessage
 import id.znetworks.nexus.feature.auth.ProfileApi
 import id.znetworks.nexus.feature.auth.rememberAvatarPicker
 import androidx.compose.material3.LocalTextStyle
@@ -219,7 +220,7 @@ fun UsersTab(isBoD: Boolean, onOpenUser: (String) -> Unit, onOpenChart: () -> Un
                     }
                 }
             }
-            // Signed up but not in this workspace yet: one tap brings them in (BoD).
+            // Signed up but outside this workspace: BoD can invite them.
             val leftIds = left.map { it.id }.toSet()
             val reg = r.availableUsers.filter { it.id !in leftIds && (q.isBlank() || (it.name.orEmpty() + it.email.orEmpty()).contains(q.trim(), true)) }
             if (isBoD && reg.isNotEmpty()) {
@@ -231,10 +232,15 @@ fun UsersTab(isBoD: Boolean, onOpenUser: (String) -> Unit, onOpenChart: () -> Un
                         TextButton(onClick = {
                             val ws = r.workspaceId ?: return@TextButton
                             scope.launch {
-                                // Moves a self-signed-up person out of their personal workspace.
-                                try { api.invite(u.email.orEmpty(), "STAFF", ws, absorb = true); tick++ } catch (e: ApiError) { notice = (e as? ApiError.Http)?.serverMessage ?: e.describe(res) }
+                                try {
+                                    val email = u.email.orEmpty()
+                                    notice = api.invite(email, "STAFF", ws, absorb = true).inviteMessage(res, email)
+                                    tick++
+                                } catch (e: ApiError) {
+                                    notice = (e as? ApiError.Http)?.serverMessage ?: e.describe(res)
+                                }
                             }
-                        }) { Text(stringResource(R.string.ad_bring_in)) }
+                        }) { Text(stringResource(R.string.wm_invite)) }
                     }
                 }
             }
@@ -268,7 +274,14 @@ fun UsersTab(isBoD: Boolean, onOpenUser: (String) -> Unit, onOpenChart: () -> Un
             },
             confirmButton = { TextButton(onClick = {
                 inviting = false
-                scope.launch { try { val out = api.invite(email, newRole, r.workspaceId); notice = if (InviteResult.emailFailed(out)) res.getString(R.string.wm_added_no_email, InviteResult.email(out, email)) else res.getString(R.string.ad_invited); tick++ } catch (e: ApiError) { notice = (e as? ApiError.Http)?.serverMessage ?: e.describe(res) } }
+                scope.launch {
+                    try {
+                        notice = api.invite(email, newRole, r.workspaceId).inviteMessage(res, email)
+                        tick++
+                    } catch (e: ApiError) {
+                        notice = (e as? ApiError.Http)?.serverMessage ?: e.describe(res)
+                    }
+                }
             }, enabled = email.contains('@')) { Text(stringResource(R.string.ps_send_invite)) } },
             dismissButton = { TextButton(onClick = { inviting = false }) { Text(stringResource(R.string.cancel)) } })
     }
@@ -302,7 +315,7 @@ fun AdminUserScreen(userId: String, onBack: () -> Unit, onOpenProfile: (String) 
     val r = roster; val m = r?.members?.firstOrNull { it.userId == userId }; val ws = r?.workspaceId
     fun run(block: suspend () -> Unit) = scope.launch {
         busy = true
-        try { block(); tick++ } catch (e: ApiError) { notice = (e as? ApiError.Http)?.serverMessage ?: e.describe(res) }
+        try { block(); tick++ } catch (e: ApiError) { notice = e.teamMessage(res) }
         busy = false
     }
     fun patch(vararg f: Pair<String, JsonElement>) { if (m != null && ws != null) run { api.patchMember(m.id, ws, f.toMap()) } }
@@ -387,7 +400,7 @@ fun AdminUserScreen(userId: String, onBack: () -> Unit, onOpenProfile: (String) 
                 }
                 if (linking) GoogleLinkDialog(m.userId, m.displayName, m.googleWorkspaceEmail, { linking = false }) { tick++ }
             }
-            MembershipEditor(m.userId, m.displayName, ms, canEdit, onOpenTeam) { block -> run(block) }
+            MembershipEditor(m.userId, m.displayName, ms, canEdit, onOpenTeam, onNotice = { notice = it }) { block -> run(block) }
             if (canManage) {
                 val profiles = remember { ProfileApi((context.applicationContext as NexusApplication).container.api) }
                 AccountCard(m, onPhoto = { jpeg -> if (jpeg == null) notice = res.getString(R.string.chat_photo_unreadable) else run { profiles.uploadMemberAvatar(m.id, jpeg); notice = res.getString(R.string.ad_photo_changed) } }) { f -> run { api.updateAccount(m.userId, f) } }

@@ -2,6 +2,7 @@ package id.znetworks.nexus.feature.admin
 
 import id.znetworks.nexus.core.net.ApiClient
 import id.znetworks.nexus.core.net.ApiClient.Companion.toJsonBody
+import id.znetworks.nexus.feature.invitations.InvitationsApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -92,9 +93,8 @@ class AdminApi(private val api: ApiClient) {
 
     suspend fun memberships() = runCatching { api.get("/api/admin/users/memberships", Memberships.serializer()).byUser }.getOrDefault(emptyMap())
 
-    suspend fun invite(email: String, role: String, workspaceId: String, absorb: Boolean = false) = send("POST", "/api/workspaces/members", buildJsonObject {
-        put("email", email.trim()); put("role", role); put("workspaceId", workspaceId); if (absorb) put("absorbPersonalWorkspace", true)
-    })
+    suspend fun invite(email: String, role: String, workspaceId: String, absorb: Boolean = false) =
+        InvitationsApi(api).invite(email, role, workspaceId, absorb)
 
     /** Send ONLY the keys being changed; a JSON null is literal (omitted ≠ null). */
     suspend fun patchMember(memberId: String, workspaceId: String, fields: Map<String, JsonElement>) =

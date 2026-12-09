@@ -1,0 +1,99 @@
+package id.znetworks.nexus.feature.invitations
+
+import id.znetworks.nexus.core.net.ApiClient
+import id.znetworks.nexus.core.net.ApiError
+import id.znetworks.nexus.core.net.ClientIdentity
+import id.znetworks.nexus.core.session.Session
+import id.znetworks.nexus.feature.admin.TeamsApi
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class InvitationsApiTest {
+    private fun client(server: MockWebServer) = ApiClient(server.url("/"), ClientIdentity("0.1.7", 14, 34),
+        sessionProvider = { Session("token", "cookie", "user") }, mayCarrySession = { true })
+
+    private fun MockWebServer.respond(body: String, status: Int = 200) =
+        enqueue(MockResponse.Builder().code(status).body(body).build())
+
+    @Test fun recipientReadsEligibilityAndExplicitlyChoosesWhetherToAbsorb() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val api = InvitationsApi(client(server))
+            server.respond("""{"invitations":[{"id":"i","workspaceId":"w","workspaceName":"Team","role":"STAFF","suggestAbsorbPersonalWorkspace":true,"inviter":{"id":"u"},"expiresAt":"2026-12-23T00:00:00Z"}]}""")
+            assertTrue(api.mine().single().suggestAbsorbPersonalWorkspace)
+            assertEquals("/api/workspaces/invitations", server.takeRequest().target)
+
+            server.respond("""{"eligible":false,"personalWorkspace":null}""")
+            assertNull(api.eligibility().personalWorkspace)
+            assertEquals("/api/workspaces/join", server.takeRequest().target)
+            server.respond("""{"eligible":true,"personalWorkspace":{"id":"p","name":"Personal"}}""")
+            assertEquals("p", api.eligibility().personalWorkspace?.id)
+            server.takeRequest()
+
+            listOf(false, true).forEach { consent ->
+                server.respond("""{"status":"accepted","workspaceId":"w","workspaceName":"Team","absorbed":[],"kept":["Personal"]}""")
+                assertEquals(listOf("Personal"), api.accept("i", consent).kept)
+                val accept = server.takeRequest()
+                assertEquals("POST", accept.method)
+                assertEquals("/api/workspaces/invitations/i/accept", accept.target)
+                assertEquals("""{"absorbPersonalWorkspace":$consent}""", accept.body?.utf8())
+            }
+
+            server.respond("""{"status":"declined"}""")
+            api.decline("i")
+            val decline = server.takeRequest()
+            assertEquals("POST", decline.method)
+            assertEquals("/api/workspaces/invitations/i/decline", decline.target)
+        }
+    }
+
+    @Test fun adminCanReadExpiredInvitesRefreshRoleAndCancel() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val api = InvitationsApi(client(server))
+            server.respond("""{"invitations":[{"id":"i","role":"MANAGER","attendanceRole":"SUPERVISOR","expired":true,"invitee":{"id":"x","email":"x@example.test"},"inviter":{"id":"u"},"expiresAt":"2026-12-01T00:00:00Z"}]}""")
+            val invitation = api.pending("w+1").single()
+            assertTrue(invitation.expired)
+            assertEquals("/api/workspaces/members/invitations?workspaceId=w%2B1", server.takeRequest().target)
+
+            server.respond("""{"status":"pending","member":null}""", 201)
+            val refreshed = api.invite(" x@example.test ", invitation.role, "w+1", attendanceRole = invitation.attendanceRole)
+            assertTrue(refreshed.pending)
+            assertFalse(refreshed.emailFailed)
+            val refresh = server.takeRequest()
+            assertEquals("/api/workspaces/members", refresh.target)
+            assertEquals("""{"email":"x@example.test","role":"MANAGER","workspaceId":"w+1","attendanceRole":"SUPERVISOR"}""", refresh.body?.utf8())
+
+            server.respond("""{"status":"cancelled"}""")
+            api.cancel("i")
+            val cancel = server.takeRequest()
+            assertEquals("DELETE", cancel.method)
+            assertEquals("/api/workspaces/members/invitations/i", cancel.target)
+        }
+    }
+
+    @Test fun teamAddRetainsMixedResultsAndStructuredRefusal() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val api = TeamsApi(client(server))
+            server.respond("""{"added":1,"members":[{"id":"member","name":"Member"}],"invited":[{"id":"invitee","name":"Invitee","invitationId":"i","expiresAt":"2026-12-23T00:00:00Z"}]}""", 201)
+            val result = api.addMember("t", "user")
+            assertEquals(1, result.added)
+            assertEquals("member", result.members.single().id)
+            assertEquals("Invitee", result.invited.single().displayName)
+            assertEquals("""{"action":"add-member","teamId":"t","userId":"user"}""", server.takeRequest().body?.utf8())
+
+            server.respond("""{"error":"This person must join first","code":"NOT_WORKSPACE_MEMBER","userIds":["user"]}""", 403)
+            val refusal = runCatching { api.addMember("t", "user") }.exceptionOrNull() as ApiError.Http
+            assertEquals(403, refusal.status)
+            assertEquals("NOT_WORKSPACE_MEMBER", refusal.code)
+            assertEquals("This person must join first", refusal.serverMessage)
+        }
+    }
+}

@@ -1,6 +1,7 @@
 package id.znetworks.nexus.feature.admin
 
 import id.znetworks.nexus.core.net.NexusJson
+import id.znetworks.nexus.feature.invitations.InviteResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,11 +15,22 @@ class AdminMoreTest {
     }
 
     @Test fun inviteEmailFailsOnlyOnExplicitFalse() {
-        fun o(s: String) = NexusJson.decodeFromString(kotlinx.serialization.json.JsonObject.serializer(), s)
-        assertTrue(InviteResult.emailFailed(o("""{"emailSent":false}""")))
-        assertFalse(InviteResult.emailFailed(o("""{"member":{"email":"a@z.id"}}""")))
-        assertEquals("a@z.id", InviteResult.email(o("""{"member":{"email":"a@z.id"}}"""), " typed@z.id "))
-        assertEquals("typed@z.id", InviteResult.email(o("{}"), " typed@z.id "))
+        fun decode(s: String) = NexusJson.decodeFromString(InviteResult.serializer(), s)
+        assertTrue(decode("""{"emailSent":false}""").emailFailed)
+        val legacy = decode("""{"member":{"email":"a@z.id"}}""")
+        assertFalse(legacy.emailFailed)
+        assertFalse(legacy.pending)
+        assertEquals("a@z.id", legacy.email(" typed@z.id "))
+        assertEquals("typed@z.id", decode("{}").email(" typed@z.id "))
+    }
+
+    @Test fun pendingInvitationUsesInviteeEvenWhenMemberIsNull() {
+        val invitation = NexusJson.decodeFromString(InviteResult.serializer(), """
+            {"status":"pending","member":null,"invitation":{"id":"i","invitee":{"id":"u","email":"invited@z.id"}},"emailSent":false}
+        """.trimIndent())
+        assertTrue(invitation.pending)
+        assertTrue(invitation.emailFailed)
+        assertEquals("invited@z.id", invitation.email("typed@z.id"))
     }
 
     @Test fun installsSplitByPlatformAndOldRowsAreIos() {

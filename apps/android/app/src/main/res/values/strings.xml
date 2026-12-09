@@ -3345,4 +3345,36 @@
     <string name="gm_failed">Could not save. Try again.</string>
     <string name="gm_edit_memory">Edit memory</string>
     <string name="round3_closed_choice">Closed (no action)</string>
+    <string name="wm_pending_sent">Invitation sent to %1$s. They will join after accepting.</string>
+    <string name="wm_pending_no_email">Invitation saved for %1$s, but the email could not be sent. Ask them to open NEXUS.</string>
+    <string name="tm_invited_pending">Workspace invitation sent to %1$s. Add them to the team after they accept.</string>
+    <string name="tm_invite_forbidden">Only One Above All or BoD can invite someone from outside the workspace.</string>
+    <string name="wi_title">Workspace invitations</string>
+    <string name="wi_empty">No pending invitations.</string>
+    <string name="wi_unavailable">This invitation is no longer available.</string>
+    <string name="wi_inviter">Invited by %1$s</string>
+    <string name="wi_role">Role: %1$s</string>
+    <string name="wi_expires">Expires %1$s</string>
+    <string name="wi_expired">Expired %1$s</string>
+    <string name="wi_accept">Accept</string>
+    <string name="wi_decline">Decline</string>
+    <string name="wi_accept_question">Join %1$s?</string>
+    <string name="wi_decline_question">Decline the invitation to %1$s?</string>
+    <string name="wi_absorb">Leave and delete my empty personal workspace, %1$s</string>
+    <string name="wi_joined">You joined %1$s.</string>
+    <string name="wi_joined_kept">You joined %1$s. Your previous workspace remains active.</string>
+    <string name="wi_declined">You declined the invitation to %1$s.</string>
+    <string name="wi_pending_title">Pending invitations</string>
+    <string name="wi_cancel">Cancel invitation</string>
+    <string name="wi_cancel_question">Cancel the invitation to %1$s?</string>
+    <string name="wi_cancelled">Invitation cancelled.</string>
+    <string name="wi_reinvite">Re-invite</string>
+    <plurals name="wi_entry">
+        <item quantity="one">%d workspace invitation</item>
+        <item quantity="other">%d workspace invitations</item>
+    </plurals>
+    <plurals name="tm_added_count">
+        <item quantity="one">%d person added to the team.</item>
+        <item quantity="other">%d people added to the team.</item>
+    </plurals>
 </resources>
