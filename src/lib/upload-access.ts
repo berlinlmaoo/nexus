@@ -49,20 +49,29 @@ export async function attendanceFileOwner(url: string): Promise<AttendanceOwner 
   return attendanceRowFor(url)
 }
 
+type RequestReadContext = Pick<
+  Awaited<ReturnType<typeof getAttendanceWorkspaceContext>>,
+  "workspace" | "canReviewAttendanceRequests" | "attendanceReadOnlyViewer" | "approvalScopeUserIds"
+>
+
 /**
- * Whose attendance requests `viewerId` may read in their workspace: the read side of GET
- * /api/attendance/requests (scope=workspace / approvals). A reviewer sees their approval scope
- * (approvalScopeUserIds: a manager their direct reports, a BoD their own tree, One Above All
- * everyone = null); Staff Management without review rights reads the whole workspace (null);
- * anyone else only their own requests ([]).
+ * Whose attendance requests (and so their supporting documents) `viewerId` may read: the read side
+ * of GET /api/attendance/requests (scope=workspace / approvals). Their own always; besides that a
+ * reviewer their approval scope (approvalScopeUserIds: a manager their direct reports, a BoD their
+ * own tree, One Above All everyone = null), Staff Management without review rights the whole
+ * workspace, anyone else nobody. Built from a context the caller already has (no extra query), so
+ * an API that lists requests can drop the document URLs this returns false for.
  */
-async function attendanceRequestReadScope(viewerId: string): Promise<{ workspaceId: string | null; userIds: string[] | null }> {
-  const context = await getAttendanceWorkspaceContext(viewerId)
+export function attendanceRequestReader(viewerId: string, context: RequestReadContext) {
   const workspaceId = context.workspace?.id ?? null
-  if (!context.canReviewAttendanceRequests) {
-    return { workspaceId, userIds: context.attendanceReadOnlyViewer ? null : [] }
+  const userIds = context.canReviewAttendanceRequests
+    ? context.approvalScopeUserIds
+    : context.attendanceReadOnlyViewer ? null : []
+  return (owner: { userId: string; workspaceId: string }): boolean => {
+    if (owner.userId === viewerId) return true
+    if (owner.workspaceId !== workspaceId) return false
+    return userIds === null || userIds.includes(owner.userId)
   }
-  return { workspaceId, userIds: context.approvalScopeUserIds }
 }
 
 /**
@@ -70,16 +79,14 @@ async function attendanceRequestReadScope(viewerId: string): Promise<{ workspace
  * - a record's file (check-in/out selfie, correction evidence): the record's read rule (GET
  *   /api/attendance/records/[recordId]/trail, /api/members/[userId]/record): a viewer whose
  *   attendance scope (reportableUserIds) covers that person in that workspace;
- * - a request's supporting document: the request's read rule (attendanceRequestReadScope above).
+ * - a request's supporting document: the request's read rule (attendanceRequestReader above).
  */
 export async function canReadAttendanceFile(viewerId: string, url: string): Promise<boolean> {
   const owner = await attendanceFileOwner(url)
   if (!owner) return false
   if (owner.userId === viewerId) return true
   if (owner.kind === "request") {
-    const scope = await attendanceRequestReadScope(viewerId)
-    if (scope.workspaceId !== owner.workspaceId) return false
-    return scope.userIds === null || scope.userIds.includes(owner.userId)
+    return attendanceRequestReader(viewerId, await getAttendanceWorkspaceContext(viewerId))(owner)
   }
   const scope = await reportableUserIds(viewerId, { attendance: true })
   return scope.workspaceId === owner.workspaceId && scope.userIds.includes(owner.userId)

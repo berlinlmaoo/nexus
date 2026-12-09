@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic"
 import { noteAttendanceChanged } from "@/lib/attendance-broadcast"
 import { pingActorAfter } from "@/lib/attendance-realtime"
 import { NextRequest, NextResponse } from "next/server"
+import { attendanceRequestReader } from "@/lib/upload-access"
 import prisma from "@/lib/prisma"
 import { auth } from "@/lib/auth"
 import { logAudit } from "@/lib/audit"
@@ -35,9 +36,9 @@ async function gate(req: NextRequest, opts: { read?: boolean } = {}) {
   const ctx = await getAttendanceWorkspaceContext(session.user.id)
   if (!ctx.workspace) return { error: NextResponse.json({ error: "No workspace membership found" }, { status: 404 }) }
   // GET may also be Staff Management (read only, owner 27 Oct 2026); POST / DELETE stay BoD / OAA.
-  if (opts.read === true && ctx.canViewAllAttendance) return { session, workspaceId: ctx.workspace.id }
+  if (opts.read === true && ctx.canViewAllAttendance) return { session, workspaceId: ctx.workspace.id, ctx }
   if (!ctx.canManageAttendance) return { error: NextResponse.json({ error: "Hanya direksi ke atas yang bisa atur day-off." }, { status: 403 }) }
-  return { session, workspaceId: ctx.workspace.id }
+  return { session, workspaceId: ctx.workspace.id, ctx }
 }
 
 export async function GET(req: NextRequest) {
@@ -45,6 +46,8 @@ export async function GET(req: NextRequest) {
     const g = await gate(req, { read: true })
     if (g.error) return g.error
     const { workspaceId } = g
+    // A day-off's document link goes only to who may read the request (lib/upload-access.ts).
+    const canReadRequest = attendanceRequestReader(g.session.user.id, g.ctx)
 
     const userId = (req.nextUrl.searchParams.get("userId") ?? "").trim()
     if (!userId) return NextResponse.json({ error: "userId is required" }, { status: 400 })
@@ -98,7 +101,10 @@ export async function GET(req: NextRequest) {
       bonusDays: allowance?.bonus ?? 0,
       bonusGrants: (allowance?.grants ?? []).map((g) => ({ id: g.id, days: g.days, reason: g.reason })),
       used,
-      dayoffs: dayoffs.map(serializeAttendanceRequest),
+      dayoffs: dayoffs.map((d) => {
+        const row = serializeAttendanceRequest(d)
+        return canReadRequest(d) ? row : { ...row, supportingDocumentUrl: null, supportingDocumentName: null }
+      }),
     })
   } catch (error) {
     console.error("Error listing day-offs:", error)
