@@ -181,8 +181,9 @@ export async function revokeSessionKeys(userId: string, keys: string[], tx?: Ses
     data: keys.map((sid) => ({ sid, userId, expiresAt: expiry.get(sid) ?? new Date(now + FALLBACK_LIFETIME_MS) })),
     skipDuplicates: true,
   })
-  // Inside a caller's transaction the rows may still roll back: the process cache is left alone and
-  // the jwt callback sees the revocation on its next database check (RECHECK_MS).
+  // Inside a caller's transaction the rows may still roll back: the process cache is left alone here.
+  // The caller runs revokeSessionKeys again without a transaction after its commit, which is idempotent
+  // and updates the cache then.
   if (tx) return result.count
   for (const k of keys) remember(k, { revoked: true, checkedAt: now, touchedAt: now })
   // Housekeeping: revocations past their token's expiry mean nothing.

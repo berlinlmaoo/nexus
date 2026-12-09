@@ -1,4 +1,4 @@
-import { recordUserSession } from "@/lib/user-sessions"
+import { requestOrigin } from "@/lib/user-sessions"
 import { NextRequest, NextResponse } from "next/server"
 import { encode } from "next-auth/jwt"
 import { verifyAuthenticationResponse } from "@simplewebauthn/server"
@@ -68,8 +68,16 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "AccountDeactivated", message: DEACTIVATED_ACCOUNT_MESSAGE }, { status: 401 })
   }
 
+  const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET
+  if (!secret) return NextResponse.json({ ok: false, error: "Configuration" }, { status: 500 })
+
+  const cookieName = getSessionCookieName()
+  const sid = newSessionId()
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000)
   // A password reset or change that landed while the signature was being checked deleted this
-  // passkey or changed the account's state: no session from it then.
+  // passkey or changed the account's state: no session from it then. The new session's row is
+  // written under the same lock, so a password change that comes after it finds and revokes it
+  // (an app password change ends other sessions by their rows, not by sessionVersion).
   const stillValid = await prisma.$transaction(async (tx) => {
     const now = await lockCredentialState(tx, passkey.user.id)
     if (!sameCredentialState(passkey.user, now)) return false
@@ -77,15 +85,15 @@ export async function POST(request: NextRequest) {
       where: { id: passkey.id },
       data: { counter: BigInt(nextCounter), lastUsedAt: new Date() },
     })
-    return touched.count === 1
+    if (touched.count !== 1) return false
+    await tx.userSession.createMany({
+      data: [{ userId: passkey.user.id, token: sid, ...requestOrigin(request.headers), expiresAt }],
+      skipDuplicates: true,
+    })
+    return true
   })
   if (!stillValid) return reject()
 
-  const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET
-  if (!secret) return NextResponse.json({ ok: false, error: "Configuration" }, { status: 500 })
-
-  const cookieName = getSessionCookieName()
-  const sid = newSessionId()
   const token = await encode({
     secret,
     salt: cookieName,
@@ -100,7 +108,6 @@ export async function POST(request: NextRequest) {
       sid,
     },
   })
-  await recordUserSession({ userId: passkey.user.id, sid, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
 
   await logAudit({
     action: "login",

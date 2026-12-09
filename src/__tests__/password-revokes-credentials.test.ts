@@ -27,7 +27,7 @@ const { db, hooks, prismaMock, authMock, current } = vi.hoisted(() => {
   }
   // Runs once at the start of the next $transaction: a password reset landing between a route's
   // authorization check and its write.
-  const hooks = { beforeNextTx: null as null | (() => Promise<unknown>) }
+  const hooks = { beforeNextTx: null as null | (() => Promise<unknown>), afterNextTx: null as null | (() => Promise<unknown>) }
   const current = { userId: 'victim', session: null as null | Record<string, unknown> }
   let seq = 0
   const dropWhere = <T,>(rows: T[], drop: (r: T) => boolean) => {
@@ -54,13 +54,25 @@ const { db, hooks, prismaMock, authMock, current } = vi.hoisted(() => {
         hooks.beforeNextTx = null
         await h()
       }
-      return cb(prismaMock)
+      const out = await cb(prismaMock)
+      if (hooks.afterNextTx) {
+        const h = hooks.afterNextTx
+        hooks.afterNextTx = null
+        await h()
+      }
+      return out
     },
     // SELECT … FROM "User" WHERE id = ? FOR UPDATE (lib/credential-state.ts)
     $queryRaw: async (_s: TemplateStringsArray, userId: string) => (userId === db.user.id ? [userCopy()] : []),
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => (where.id === db.user.id ? userCopy() : null),
       findFirst: async () => userCopy(),
+      updateMany: async ({ where, data }: { where: { id: string; password: string }; data: { password: string; sessionVersion?: { increment: number } } }) => {
+        if (where.id !== db.user.id || where.password !== db.user.password) return { count: 0 }
+        db.user.password = data.password
+        if (data.sessionVersion) db.user.sessionVersion += data.sessionVersion.increment
+        return { count: 1 }
+      },
       update: async ({ where, data }: { where: { id: string }; data: { password?: string; sessionVersion?: { increment: number }; sessionsCutoffAt?: Date } }) => {
         if (where.id !== db.user.id) throw new Error('no such user')
         if (data.password) db.user.password = data.password
@@ -159,7 +171,10 @@ const { db, hooks, prismaMock, authMock, current } = vi.hoisted(() => {
         return { count }
       },
       findUnique: async ({ where }: { where: { token: string } }) => db.sessions.find((s) => s.token === where.token) ?? null,
-      createMany: async () => ({ count: 0 }),
+      createMany: async ({ data }: { data: { userId: string; token: string; expiresAt: Date }[] }) => {
+        for (const d of data) if (!db.sessions.some((r) => r.token === d.token)) db.sessions.push({ token: d.token, userId: d.userId, revoked: false, expiresAt: d.expiresAt })
+        return { count: data.length }
+      },
     },
     revokedSession: {
       createMany: async ({ data }: { data: { sid: string }[] }) => {
@@ -187,7 +202,6 @@ vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async () => {}) }))
 vi.mock('@/lib/user-sessions', async (orig) => ({
   ...(await orig<typeof import('@/lib/user-sessions')>()),
   markSessionsEnded: vi.fn(async () => {}),
-  recordUserSession: vi.fn(async () => {}),
   readSessionToken: vi.fn(async () => current.session),
 }))
 vi.mock('@/lib/session-issue', async (orig) => ({ ...(await orig<typeof import('@/lib/session-issue')>()), reissueSessionCookie: vi.fn(async () => 'kept-session') }))
@@ -226,7 +240,7 @@ import { POST as loginVerify } from '@/app/api/auth/passkey/login/verify/route'
 import { POST as oauthToken } from '@/app/api/mcp/oauth/token/route'
 import { POST as oauthDecision } from '@/app/api/mcp/oauth/authorize/decision/route'
 import { verifyMcpToken, hashToken } from '@/lib/mcp-token-auth'
-import { recordUserSession } from '@/lib/user-sessions'
+import { sessionRejected } from '@/lib/user-sessions'
 
 const req = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   new NextRequest(`http://localhost${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } })
@@ -289,9 +303,9 @@ beforeEach(async () => {
   db.user.sessionVersion = 1
   db.user.sessionsCutoffAt = null
   hooks.beforeNextTx = null
+  hooks.afterNextTx = null
   current.userId = 'victim'
   signInAs('sid-attacker')
-  vi.mocked(recordUserSession).mockClear()
 })
 
 describe('password reset by email (OTP verify)', () => {
@@ -437,14 +451,14 @@ describe('a credential checked before a reset is not written after it', () => {
     hooks.beforeNextTx = resetNow
     const res = await loginVerify(req('/api/auth/passkey/login/verify', { credential: { id: 'cred-1' }, challenge: 'ch' }))
     expect(res.status).toBe(401)
-    expect(recordUserSession).not.toHaveBeenCalled()
+    expect(db.sessions.map((r) => r.token)).toEqual(['sid-attacker'])
   })
 
   it('passkey sign-in without a reset issues a session at the current version', async () => {
     db.passkeys.push({ id: 'pk-1', userId: 'victim', credentialId: 'cred-1' })
     const res = await loginVerify(req('/api/auth/passkey/login/verify', { credential: { id: 'cred-1' }, challenge: 'ch' }))
     expect(res.status).toBe(200)
-    expect(recordUserSession).toHaveBeenCalledTimes(1)
+    expect(db.sessions).toHaveLength(2) // sid-attacker from beforeEach, and the new one
   })
 
   const verifier = 'v'.repeat(50)
@@ -472,5 +486,65 @@ describe('a credential checked before a reset is not written after it', () => {
     const res = await oauthToken(req('/api/mcp/oauth/token', { grant_type: 'refresh_token', client_id: 'client-1', refresh_token: 'the-refresh' }))
     expect(res.status).toBe(400)
     expect(db.apiTokens).toEqual([])
+  })
+})
+
+describe('password change: re-review', () => {
+  const change = (headers: Record<string, string> = {}) =>
+    changePassword(req('/api/user/password', { currentPassword: 'old-password', newPassword: 'new-password-1' }, headers))
+
+  it('from the app, refuses when the calling session cannot be identified, and changes nothing', async () => {
+    const token = await seedAttackerCredentials()
+    current.session = null
+    expect((await change()).status).toBe(400)
+    expect(await bcrypt.compare('old-password', db.user.password)).toBe(true)
+    expect(await verify(token)).toBeDefined()
+    expect(db.sessions.find((s) => s.token === 'sid-attacker')?.revoked).toBe(false)
+  })
+
+  it('does not overwrite a reset that finished after the current password was checked', async () => {
+    signInAs('sid-owner')
+    hooks.beforeNextTx = resetNow
+    expect((await change(WEB)).status).toBe(409)
+    expect(await bcrypt.compare('reset-password-9', db.user.password)).toBe(true)
+  })
+
+  it('a passkey sign-in whose check finished just before an app password change does not escape it', async () => {
+    db.passkeys.push({ id: 'pk-1', userId: 'victim', credentialId: 'cred-1' })
+    // The password change runs right after the sign-in's transaction commits, before the route returns.
+    hooks.afterNextTx = async () => {
+      signInAs('sid-owner-phone')
+      expect((await change()).status).toBe(200)
+    }
+    expect((await loginVerify(req('/api/auth/passkey/login/verify', { credential: { id: 'cred-1' }, challenge: 'ch' }))).status).toBe(200)
+    const loginRows = db.sessions.filter((s) => !['sid-attacker', 'sid-owner-phone'].includes(s.token))
+    expect(loginRows).toHaveLength(1)
+    expect(loginRows[0].revoked).toBe(true)
+    expect(db.sessions.find((s) => s.token === 'sid-owner-phone')?.revoked).toBe(false)
+  })
+
+  it('a passkey sign-in overlapping an app password change gets no session', async () => {
+    db.passkeys.push({ id: 'pk-1', userId: 'victim', credentialId: 'cred-1' })
+    signInAs('sid-owner-phone')
+    hooks.beforeNextTx = async () => { expect((await change()).status).toBe(200) }
+    current.session = { sid: 'sid-owner-phone', id: 'victim', sessionVersion: 1, iat: Math.floor(Date.now() / 1000) }
+    const res = await loginVerify(req('/api/auth/passkey/login/verify', { credential: { id: 'cred-1' }, challenge: 'ch' }))
+    expect(res.status).toBe(401)
+    expect(db.sessions.map((s) => s.token).sort()).toEqual(['sid-attacker', 'sid-owner-phone'])
+  })
+
+  it('after an app password change, this process stops accepting the other sessions at once', async () => {
+    // A sid no other test used: the session cache lives for the whole module.
+    signInAs('sid-cache-other')
+    const other = { ...current.session! }
+    expect(await sessionRejected(other, 'victim', null)).toBe(false) // cached as live
+    signInAs('sid-owner-phone')
+    expect((await change()).status).toBe(200)
+    // Hide the database answer: only the process cache can say "revoked" now.
+    const rows = db.sessions.splice(0)
+    const revoked = db.revokedSessions.splice(0)
+    expect(await sessionRejected(other, 'victim', null)).toBe(true)
+    db.sessions.push(...rows)
+    db.revokedSessions.push(...revoked)
   })
 })

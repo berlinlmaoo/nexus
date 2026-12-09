@@ -7,7 +7,7 @@ import bcrypt from 'bcryptjs'
 import { logAudit } from '@/lib/audit'
 import { isWebClientTag } from '@/lib/session-version'
 import { reissueSessionCookie } from '@/lib/session-issue'
-import { markSessionsEnded, readSessionToken, revokeOtherSessions, sessionKeyOf } from '@/lib/user-sessions'
+import { markSessionsEnded, readSessionToken, revokeOtherSessions, revokeSessionKeys, sessionKeyOf } from '@/lib/user-sessions'
 import { invalidatePasswordResetOtps, revokeNonPasswordCredentials } from '@/lib/credential-revocation'
 
 export async function POST(req: NextRequest) {
@@ -39,6 +39,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Current password is incorrect' }, { status: 400 })
     }
 
+    const verifiedHash = user.password
     const hashedPassword = await bcrypt.hash(newPassword, 12)
     // From the web, a password change also ends every OTHER session (lib/session-version.ts) and hands
     // this browser a fresh cookie at the new version, so the person who changed it stays signed in.
@@ -47,26 +48,46 @@ export async function POST(req: NextRequest) {
     // session is revoked by its key (lib/user-sessions.ts) and the app's own session is kept. A
     // password reset always bumps.
     const fromWeb = isWebClientTag(req.headers.get('x-nexus-client'))
+    // The app's own session must be known before anything is written: without it the other sessions
+    // could not be told apart from this one. Sessions are only ever the cookie auth() just accepted, so
+    // this does not happen in practice; if it does, nothing changes and the app shows the error.
     const ownSessionKey = fromWeb ? null : sessionKeyOf(await readSessionToken(req))
-    if (!fromWeb && !ownSessionKey) console.error('password change: caller session key unreadable, other sessions not revoked')
+    if (!fromWeb && !ownSessionKey) {
+      return NextResponse.json({ error: 'Could not identify this session. Sign in again, then change your password.' }, { status: 400 })
+    }
     // MCP tokens and passkeys can be created by any signed-in session without the password, so a
     // password change revokes them too (lib/credential-revocation.ts), and reset codes sent before it
     // stop working. All in the transaction that holds the User row, so a credential being issued at
     // the same moment is either revoked here or refused (lib/credential-state.ts).
     const userId = session.user.id
+    let otherSessionKeys: string[] = []
     const updated = await prisma.$transaction(async (tx) => {
-      const u = await tx.user.update({
-        where: { id: userId },
+      // Written only over the hash the current password was checked against: a reset or another
+      // change that finished in between is not overwritten.
+      const written = await tx.user.updateMany({
+        where: { id: userId, password: verifiedHash },
         data: { password: hashedPassword, ...(fromWeb && { sessionVersion: { increment: 1 } }) },
-        select: { id: true, name: true, email: true, avatar: true, sessionVersion: true },
       })
+      if (written.count !== 1) return null
       await revokeNonPasswordCredentials(tx, userId)
       await invalidatePasswordResetOtps(tx, user.email)
-      if (ownSessionKey) await revokeOtherSessions(userId, ownSessionKey, tx)
-      return u
+      if (ownSessionKey) {
+        otherSessionKeys = (await tx.userSession.findMany({ where: { userId, revoked: false, token: { not: ownSessionKey } }, select: { token: true } })).map((r) => r.token)
+        await revokeOtherSessions(userId, ownSessionKey, tx)
+      }
+      return tx.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true, avatar: true, sessionVersion: true } })
     })
+    if (!updated) {
+      return NextResponse.json({ error: 'Your password was changed in the meantime. Sign in again with the new one.' }, { status: 409 })
+    }
+    if (ownSessionKey) {
+      // Committed: now tell this process's session cache (and live sockets) that the others ended.
+      // Both calls only repeat what the transaction wrote, so they are safe to run again.
+      await revokeSessionKeys(userId, otherSessionKeys).catch((e) => console.error('password change: session cache update failed', e))
+      await markSessionsEnded(userId, ownSessionKey)
+    }
 
-    logAudit({ action: "update", entityType: "user_password", entityId: session.user.id, userId: session.user.id, request: req, metadata: { otherSessionsEnded: fromWeb || Boolean(ownSessionKey) } })
+    logAudit({ action: "update", entityType: "user_password", entityId: session.user.id, userId: session.user.id, request: req, metadata: { otherSessionsEnded: true } })
 
     const res = NextResponse.json({ success: true, message: 'Password updated successfully' })
     if (fromWeb) {
