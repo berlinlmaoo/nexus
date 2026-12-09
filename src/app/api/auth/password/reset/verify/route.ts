@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic"
 
 import { NextRequest, NextResponse } from "next/server"
 import { markSessionsEnded } from "@/lib/user-sessions"
+import { revokeNonPasswordCredentials } from "@/lib/credential-revocation"
 import bcrypt from "bcryptjs"
 import { OtpPurpose } from "@/generated/prisma"
 import prisma from "@/lib/prisma"
@@ -104,6 +105,10 @@ export async function POST(request: NextRequest) {
         // old password is signed out everywhere. The person resetting is not signed in here anyway.
         data: { password: hashedPassword, sessionVersion: { increment: 1 } },
       })
+      // The other credentials a session can mint without the password: MCP tokens (personal and
+      // OAuth, refresh tokens included), pending OAuth codes, and passkeys. A reset revokes them all,
+      // same list as offboarding (lib/offboarding.ts).
+      await revokeNonPasswordCredentials(tx, user.id)
 
       await tx.emailOtpVerification.update({
         where: {

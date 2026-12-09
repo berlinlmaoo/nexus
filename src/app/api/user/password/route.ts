@@ -8,6 +8,7 @@ import { logAudit } from '@/lib/audit'
 import { isWebClientTag } from '@/lib/session-version'
 import { reissueSessionCookie } from '@/lib/session-issue'
 import { markSessionsEnded } from '@/lib/user-sessions'
+import { revokeNonPasswordCredentials } from '@/lib/credential-revocation'
 
 export async function POST(req: NextRequest) {
   try {
@@ -45,10 +46,18 @@ export async function POST(req: NextRequest) {
     // bump would sign out the very person who just changed their password. A password reset always
     // bumps.
     const fromWeb = isWebClientTag(req.headers.get('x-nexus-client'))
-    const updated = await prisma.user.update({
-      where: { id: session.user.id },
-      data: { password: hashedPassword, ...(fromWeb && { sessionVersion: { increment: 1 } }) },
-      select: { id: true, name: true, email: true, avatar: true, sessionVersion: true },
+    // MCP tokens and passkeys can be created by any signed-in session without the password, so a
+    // password change revokes them too (lib/credential-revocation.ts). The session making this
+    // change is not one of them and keeps working.
+    const userId = session.user.id
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id: userId },
+        data: { password: hashedPassword, ...(fromWeb && { sessionVersion: { increment: 1 } }) },
+        select: { id: true, name: true, email: true, avatar: true, sessionVersion: true },
+      })
+      await revokeNonPasswordCredentials(tx, userId)
+      return u
     })
 
     logAudit({ action: "update", entityType: "user_password", entityId: session.user.id, userId: session.user.id, request: req, metadata: { otherSessionsEnded: fromWeb } })
