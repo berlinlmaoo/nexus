@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS "WorkspaceInvitation" (
     "role" "WorkspaceRole" NOT NULL DEFAULT 'STAFF',
     "attendanceRole" "AttendanceRole" NOT NULL DEFAULT 'NONE',
     "status" "WorkspaceInvitationStatus" NOT NULL DEFAULT 'PENDING',
+    "version" INTEGER NOT NULL DEFAULT 1,
     "absorbPersonalWorkspace" BOOLEAN NOT NULL DEFAULT false,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
@@ -32,6 +33,9 @@ CREATE TABLE IF NOT EXISTS "WorkspaceInvitation" (
 
     CONSTRAINT "WorkspaceInvitation_pkey" PRIMARY KEY ("id")
 );
+
+-- For a database that ran an earlier draft of this file (before "version" existed). No-op otherwise.
+ALTER TABLE "WorkspaceInvitation" ADD COLUMN IF NOT EXISTS "version" INTEGER NOT NULL DEFAULT 1;
 
 CREATE UNIQUE INDEX IF NOT EXISTS "WorkspaceInvitation_workspaceId_inviteeId_key" ON "WorkspaceInvitation" ("workspaceId", "inviteeId");
 CREATE INDEX IF NOT EXISTS "WorkspaceInvitation_inviteeId_status_idx" ON "WorkspaceInvitation" ("inviteeId", "status");

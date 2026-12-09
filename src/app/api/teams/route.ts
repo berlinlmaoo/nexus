@@ -242,21 +242,10 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Project must belong to the same workspace as the team' }, { status: 400 })
       }
 
-      const teamMembers = await prisma.teamMember.findMany({
-        where: { teamId },
-        select: { userId: true },
-      })
-
-      if (teamMembers.length > 0) {
-        await prisma.workspaceMember.createMany({
-          data: teamMembers.map((member) => ({
-            userId: member.userId,
-            workspaceId: team.workspaceId,
-            role: 'STAFF',
-          })),
-          skipDuplicates: true,
-        })
-      }
+      // This used to createMany a WorkspaceMember for every TeamMember, which re-added anyone removed from the
+      // workspace who still had a stale team row, without their consent (or the remover's). Workspace membership is
+      // never created here now; syncTeamProjectAccess grants the project only to team members who are still in
+      // the team's workspace (lib/team-sync.ts).
 
       const link = await prisma.teamProject.upsert({
         where: { teamId_projectId: { teamId, projectId } },
@@ -364,7 +353,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const invited: Array<{ id: string; name: string; email: string; avatar: string | null; invitationId: string; expiresAt: Date }> = []
+      const invited: Array<{ id: string; name: string; email: string; avatar: string | null; invitationId: string; version: number; expiresAt: Date }> = []
       for (const u of toInvite) {
         const { invitation } = await inviteExistingAccount({
           workspace: { id: team.workspaceId, name: team.workspace.name },
@@ -374,7 +363,7 @@ export async function POST(req: NextRequest) {
           request: req,
           via: 'teams-add-member',
         })
-        invited.push({ ...u, invitationId: invitation.id, expiresAt: invitation.expiresAt })
+        invited.push({ ...u, invitationId: invitation.id, version: invitation.version, expiresAt: invitation.expiresAt })
       }
 
       // Brand-new addresses: a placeholder account nobody owned a moment ago joins directly, as before.

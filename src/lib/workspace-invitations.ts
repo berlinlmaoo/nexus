@@ -4,6 +4,8 @@ import type { AttendanceRole, WorkspaceRole } from "@/generated/prisma/client"
 import { logAudit } from "@/lib/audit"
 import { notifyWorkspaceInvitation } from "@/lib/notification-service"
 import { sendEmail, workspaceInvitationEmail } from "@/lib/email"
+import { ORG_WORKSPACE_ID } from "@/lib/org"
+import { isPrimaryWorkspace } from "@/lib/primary-team"
 
 // Workspace invitations need the invitee's consent (security fix, owner 9 Dec 2026).
 //
@@ -39,40 +41,47 @@ export function canAssignWorkspaceRole(tier: number, targetRole: string): boolea
 /**
  * Accounts that sign up WITHOUT a workspace code get a personal workspace (register/verify, One Above All there), and
  * every path that picks the active workspace uses the oldest joinedAt. So joining another workspace changes nothing
- * they see unless the personal one goes: an EMPTY personal workspace (only them, no projects/teams/attendance/vault)
- * is deleted; a non-empty one is left alone and reported back.
+ * they see unless the personal one goes. Only ever called on the invitee's own accept, with their own
+ * absorbPersonalWorkspace: true (it used to run on the inviter's say-so).
  *
- * Only ever called on the invitee's own accept, with their own absorbPersonalWorkspace: true. It used to run on the
- * inviter's say-so, which let any self-signup delete another self-signup's personal workspace.
+ * Deleting a workspace is irreversible, so (ARGUS review of PR #8) only one the invitee SOLELY OWNS is a candidate: they
+ * are its One Above All and its only member, and it is neither the company workspace nor the primary one. Each candidate
+ * is deleted in its own transaction that first locks the Workspace row (FOR UPDATE: any concurrent insert of a member,
+ * project, team, attendance record, vault item, folder or conversation must take a key-share lock on that row, so it
+ * waits until we commit and then fails on the missing workspace instead of being deleted with it), then deletes it only
+ * if, at that moment, the invitee is still its sole One Above All member and no content exists. Anything else is kept
+ * and reported back. A failure keeps the workspace too: nothing is ever dropped on a guess.
  */
 export async function absorbPersonalWorkspaces(userId: string, keepWorkspaceId: string): Promise<{ absorbed: string[]; kept: string[] }> {
   const absorbed: string[] = []
   const kept: string[] = []
   const others = await prisma.workspaceMember.findMany({
     where: { userId, workspaceId: { not: keepWorkspaceId } },
-    select: {
-      id: true,
-      workspace: {
-        select: {
-          id: true, name: true,
-          _count: { select: { members: true, projects: true, teams: true, attendanceRecords: true, vaultItems: true } },
-        },
-      },
-    },
+    select: { role: true, workspace: { select: { id: true, name: true, slug: true } } },
   })
   for (const o of others) {
-    const c = o.workspace._count
-    const empty = c.members === 1 && c.projects === 0 && c.teams === 0 && c.attendanceRecords === 0 && c.vaultItems === 0
-    if (!empty) { kept.push(o.workspace.name); continue }
+    const w = o.workspace
+    if (o.role !== "ONE_ABOVE_ALL" || w.id === ORG_WORKSPACE_ID || isPrimaryWorkspace(w)) { kept.push(w.name); continue }
     try {
-      await prisma.workspace.delete({ where: { id: o.workspace.id } })
-      absorbed.push(o.workspace.name)
+      const deleted = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${w.id} FOR UPDATE`
+        return tx.$executeRaw`
+          DELETE FROM "Workspace" w
+          WHERE w."id" = ${w.id}
+            AND EXISTS (SELECT 1 FROM "WorkspaceMember" m WHERE m."workspaceId" = w."id" AND m."userId" = ${userId} AND m."role" = 'ONE_ABOVE_ALL')
+            AND NOT EXISTS (SELECT 1 FROM "WorkspaceMember" m WHERE m."workspaceId" = w."id" AND m."userId" <> ${userId})
+            AND NOT EXISTS (SELECT 1 FROM "Project" x WHERE x."workspaceId" = w."id")
+            AND NOT EXISTS (SELECT 1 FROM "ProjectFolder" x WHERE x."workspaceId" = w."id")
+            AND NOT EXISTS (SELECT 1 FROM "Team" x WHERE x."workspaceId" = w."id")
+            AND NOT EXISTS (SELECT 1 FROM "AttendanceRecord" x WHERE x."workspaceId" = w."id")
+            AND NOT EXISTS (SELECT 1 FROM "VaultItem" x WHERE x."workspaceId" = w."id")
+            AND NOT EXISTS (SELECT 1 FROM "Conversation" x WHERE x."workspaceId" = w."id")`
+      })
+      if (deleted === 1) absorbed.push(w.name)
+      else kept.push(w.name)
     } catch (e) {
-      // A child table without a cascade. Dropping the membership is enough to make the new workspace their home,
-      // since no older membership is left.
-      console.error("[invitations] could not delete personal workspace, dropping the membership only", o.workspace.id, e)
-      await prisma.workspaceMember.delete({ where: { id: o.id } })
-      absorbed.push(o.workspace.name)
+      console.error("[invitations] personal workspace not deleted, kept", w.id, e)
+      kept.push(w.name)
     }
   }
   return { absorbed, kept }
@@ -107,7 +116,8 @@ export async function inviteExistingAccount(opts: {
   const invitation = await prisma.workspaceInvitation.upsert({
     where: { workspaceId_inviteeId: { workspaceId: opts.workspace.id, inviteeId: opts.invitee.id } },
     create: { ...fields, workspaceId: opts.workspace.id, inviteeId: opts.invitee.id },
-    update: fields,
+    // Same row and id, so the version moves: an accept/decline/cancel sent for what was shown before is refused.
+    update: { ...fields, version: { increment: 1 } },
   })
 
   logAudit({ action: "create", entityType: "workspace_invitation", entityId: invitation.id, entityName: opts.invitee.email, userId: opts.inviterId, request: opts.request, metadata: { via: opts.via, role: opts.role, attendanceRole: fields.attendanceRole, workspaceId: opts.workspace.id, inviteeId: opts.invitee.id, expiresAt: invitation.expiresAt.toISOString() } })
@@ -136,13 +146,15 @@ export async function inviteExistingAccount(opts: {
 
 /** What the invitee sees of their own invitation. */
 export function inviteeView(inv: {
-  id: string; role: string; attendanceRole: string; status: string; absorbPersonalWorkspace: boolean
+  id: string; version: number; role: string; attendanceRole: string; status: string; absorbPersonalWorkspace: boolean
   createdAt: Date; expiresAt: Date
   workspace: { id: string; name: string }
   inviter: { id: string; name: string | null; avatar: string | null }
 }) {
   return {
     id: inv.id,
+    /** Send it back with accept/decline. */
+    version: inv.version,
     workspaceId: inv.workspace.id,
     workspaceName: inv.workspace.name,
     role: inv.role,
@@ -161,12 +173,14 @@ export function inviteeView(inv: {
  * invited, when, until when. Never the phone number or anything else a member's row would show (owner decision 9 Dec 2026).
  */
 export function adminView(inv: {
-  id: string; role: string; attendanceRole: string; status: string; createdAt: Date; expiresAt: Date
+  id: string; version: number; role: string; attendanceRole: string; status: string; createdAt: Date; expiresAt: Date
   invitee: { id: string; name: string | null; email: string; avatar: string | null }
   inviter: { id: string; name: string | null; avatar: string | null }
 }, now = new Date()) {
   return {
     id: inv.id,
+    /** Send it back with cancel. */
+    version: inv.version,
     status: inv.status,
     expired: inv.status === "PENDING" && isInvitationExpired(inv, now),
     role: inv.role,
@@ -176,4 +190,29 @@ export function adminView(inv: {
     createdAt: inv.createdAt,
     expiresAt: inv.expiresAt,
   }
+}
+
+/** The `version` a client sends back with accept/decline/cancel: a positive integer, or null when missing/invalid. */
+export function parseInvitationVersion(v: unknown): number | null {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null
+}
+
+/** 400 when the client did not say which version it was shown. */
+export const VERSION_REQUIRED = { error: "Send the invitation's version (from the invitation list).", code: "VERSION_REQUIRED" } as const
+
+/** 409 body when the invitation changed (re-invited with another role or inviter) since the client was shown it. */
+export function invitationChangedBody(currentVersion: number) {
+  return {
+    error: "This invitation was changed since you saw it. Reload it and look again.",
+    code: "INVITATION_CHANGED",
+    status: "changed",
+    version: currentVersion,
+  } as const
+}
+
+/** The row as read under FOR UPDATE inside a transaction. */
+export type LockedInvitation = {
+  id: string; workspaceId: string; inviteeId: string; inviterId: string; role: WorkspaceRole; attendanceRole: AttendanceRole
+  status: string; version: number; expiresAt: Date
 }

@@ -4,11 +4,9 @@ import { NextRequest, NextResponse } from "next/server"
 import type { WorkspaceRole } from "@/generated/prisma/client"
 import prisma from "@/lib/prisma"
 import { getAdminSessionContext } from "@/lib/admin-access"
-import { logAudit } from "@/lib/audit"
 import { membershipChangeError } from "@/lib/org"
-import { ensureUserInPrimaryWorkspaceTeam, isPrimaryWorkspace } from "@/lib/primary-team"
-import { syncTeamMemberAccess } from "@/lib/team-sync"
-import { syncUserRoomsSafe } from "@/lib/chat-membership"
+import { checkRateLimitByKey, rateLimitResponse } from "@/lib/rate-limit"
+import { INVITE_RATE_LIMIT, inviteExistingAccount } from "@/lib/workspace-invitations"
 
 const WORKSPACE_ROLES: WorkspaceRole[] = ["BOD", "MANAGER", "STAFF"]
 
@@ -81,49 +79,37 @@ export async function POST(
       return NextResponse.json({ error: denied }, { status: 403 })
     }
 
-    const membership = await prisma.workspaceMember.create({
-      data: {
-        userId: (await params).userId,
-        workspaceId,
-        role,
-      },
-      include: {
-        workspace: {
-          select: { id: true, name: true, slug: true },
-        },
-      },
-    })
+    // Owner rule (Berlin, 9 Dec 2026): adding an EXISTING account to a workspace always needs that account's
+    // consent, admins included. Control Room used to create the membership here directly; it now sends the same
+    // pending invitation as POST /api/workspaces/members, and the person joins (and, in the primary workspace,
+    // its primary team) when they accept: POST /api/workspaces/invitations/[id]/accept.
+    const rl = checkRateLimitByKey("workspace-invite", session.user.id, INVITE_RATE_LIMIT)
+    if (!rl.allowed) return rateLimitResponse(rl.resetAt)
 
-    let autoJoinedPrimaryTeam = false
-    if (isPrimaryWorkspace(workspace)) {
-      const { team } = await ensureUserInPrimaryWorkspaceTeam(prisma, (await params).userId)
-      await syncTeamMemberAccess(team.id, (await params).userId)
-      autoJoinedPrimaryTeam = true
-    }
-
-    await syncUserRoomsSafe((await params).userId, "admin-workspace-membership-added")
-
-    await logAudit({
-      action: "create",
-      entityType: "admin_workspace_member",
-      entityId: membership.id,
-      entityName: `${user.email} -> ${workspace.name}`,
-      userId: session.user.id,
+    const { invitation, emailSent } = await inviteExistingAccount({
+      workspace: { id: workspace.id, name: workspace.name },
+      invitee: { id: user.id, name: user.name, email: user.email },
+      inviterId: session.user.id,
+      role,
       request,
-      metadata: {
-        workspaceId,
-        role,
-      },
+      via: "control-room",
     })
 
+    // 201 as before. `membership` is null because nobody joined yet; `status: "pending"` and `invitation` say so.
     return NextResponse.json({
-      membership: {
-        id: membership.id,
-        role: membership.role,
-        joinedAt: membership.joinedAt,
-        workspace: membership.workspace,
+      status: "pending",
+      membership: null,
+      invitation: {
+        id: invitation.id,
+        version: invitation.version,
+        status: invitation.status,
+        role: invitation.role,
+        workspace: { id: workspace.id, name: workspace.name, slug: workspace.slug },
+        createdAt: invitation.createdAt,
+        expiresAt: invitation.expiresAt,
       },
-      autoJoinedPrimaryTeam,
+      autoJoinedPrimaryTeam: false,
+      emailSent,
     }, { status: 201 })
   } catch (error) {
     console.error("Error creating admin workspace membership:", error)

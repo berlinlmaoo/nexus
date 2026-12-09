@@ -465,6 +465,10 @@ model WorkspaceInvitation {
   role           WorkspaceRole             @default(STAFF)
   attendanceRole AttendanceRole            @default(NONE)
   status         WorkspaceInvitationStatus @default(PENDING)
+  /// Bumped on every change (re-invite with a new role/inviter, accept, decline, cancel). Accept, decline and cancel
+  /// must send the version they were shown and are refused (409 INVITATION_CHANGED) when it moved: a re-invite reuses
+  /// the row and its id, so without this an accept could take a role the invitee never saw.
+  version        Int                       @default(1)
   /// The inviter asked for the invitee's empty personal workspace to be absorbed. A hint for the accept screen only:
   /// nothing is absorbed unless the invitee sends absorbPersonalWorkspace: true when accepting.
   absorbPersonalWorkspace Boolean @default(false)

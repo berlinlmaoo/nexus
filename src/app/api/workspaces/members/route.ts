@@ -315,6 +315,7 @@ export async function POST(req: NextRequest) {
         member: null,
         invitation: {
           id: invitation.id,
+          version: invitation.version,
           status: invitation.status,
           role: invitation.role,
           attendanceRole: invitation.attendanceRole,

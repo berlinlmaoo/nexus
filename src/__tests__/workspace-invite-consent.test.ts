@@ -20,7 +20,7 @@ type Member = {
 type Workspace = { id: string; name: string; projects: number; teams: number; attendanceRecords: number; vaultItems: number }
 type Invitation = {
   id: string; workspaceId: string; inviteeId: string; inviterId: string; role: string; attendanceRole: string
-  status: string; absorbPersonalWorkspace: boolean; createdAt: Date; updatedAt: Date; expiresAt: Date; respondedAt: Date | null
+  status: string; version: number; absorbPersonalWorkspace: boolean; createdAt: Date; updatedAt: Date; expiresAt: Date; respondedAt: Date | null
 }
 
 const db = vi.hoisted(() => ({
@@ -34,7 +34,18 @@ const db = vi.hoisted(() => ({
   teams: [] as Array<{ id: string; name: string; workspaceId: string }>,
   teamMembers: [] as Array<{ teamId: string; userId: string }>,
   emails: [] as Array<{ to: string; subject: string }>,
+  projects: [] as Array<{ id: string; workspaceId: string }>,
+  teamProjects: [] as Array<{ teamId: string; projectId: string }>,
+  /** Runs right after absorbPersonalWorkspaces has read the candidates: a concurrent write landing in that gap. */
+  afterAbsorbScan: null as null | (() => void),
+  testNo: 0,
 }))
+
+// The real limiter, with its window scoped to the test so one test's invitations don't count against the next.
+vi.mock("@/lib/rate-limit", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/rate-limit")>()
+  return { ...real, checkRateLimitByKey: (scope: string, key: string, o?: { limit?: number; windowSeconds?: number }) => real.checkRateLimitByKey(`${scope}#${db.testNo}`, key, o) }
+})
 
 vi.mock("@/lib/auth", () => ({ auth: async () => (db.actor ? { user: { id: db.actor } } : null) }))
 vi.mock("@/lib/audit", () => ({ logAudit: () => {} }))
@@ -42,9 +53,19 @@ vi.mock("@/lib/chat-membership", () => ({ syncUserRoomsSafe: async () => {}, syn
 vi.mock("@/lib/pipeline-access", () => ({ pipelineFlags: async () => ({ canAccessPipeline: false, pipelineProjectId: null }) }))
 vi.mock("@/lib/legal/access", () => ({ hasLegalAccess: async () => false }))
 vi.mock("@/lib/personal-visibility", () => ({ personalScope: async () => ({ all: true, canSee: () => true }) }))
-vi.mock("@/lib/org", () => ({ orgRoleOf: async () => null, canWriteGlobalAccount: async () => false }))
+vi.mock("@/lib/org", () => ({
+  ORG_WORKSPACE_ID: "ws-org",
+  orgRoleOf: async () => null,
+  canWriteGlobalAccount: async () => false,
+  // Control Room's rule: BoD+ in the target workspace (the real one also bounds the role; not under test here).
+  membershipChangeError: async (callerId: string, workspaceId: string) =>
+    db.members.some((m) => m.userId === callerId && m.workspaceId === workspaceId && (m.role === "BOD" || m.role === "ONE_ABOVE_ALL")) ? null : "denied",
+}))
+vi.mock("@/lib/admin-access", () => ({
+  getAdminSessionContext: async () => (db.actor ? { session: { user: { id: db.actor } }, context: { user: { id: db.actor }, canAccessUserManagement: true } } : { session: null, context: null }),
+}))
 vi.mock("@/lib/team-sync", () => ({ syncTeamMemberAccess: async () => {}, syncTeamProjectAccess: async () => {}, revokeTeamProjectAccess: async () => {}, revokeTeamMemberAccess: async () => {} }))
-vi.mock("@/lib/workspace-defaults", () => ({ getPrimaryWorkspaceDefaults: async () => ({}) }))
+vi.mock("@/lib/workspace-defaults", () => ({ getPrimaryWorkspaceDefaults: () => ({ slug: "primary-ws", name: "Primary Workspace" }) }))
 vi.mock("bcryptjs", () => ({ default: { hash: async () => "hashed" } }))
 vi.mock("@/lib/notification-service", () => ({
   notifyWorkspaceInvitation: async (d: { userId: string; invitationId: string }) => { db.notified.push({ userId: d.userId, invitationId: d.invitationId }) },
@@ -117,14 +138,17 @@ vi.mock("@/lib/prisma", () => {
         const m = k ? db.members.find((x) => x.userId === k.userId && x.workspaceId === k.workspaceId) : db.members.find((x) => x.id === where.id)
         return m ? memberRow(m) : null
       },
-      findMany: async ({ where }: { where: W }) =>
-        db.members.filter((x) => memberMatch(x, where)).sort(byJoined).map((m) => {
+      findMany: async ({ where }: { where: W }) => {
+        const rows = db.members.filter((x) => memberMatch(x, where)).sort(byJoined).map((m) => {
           const w = ws(m.workspaceId)
           return {
             ...memberRow(m),
             workspace: { ...w, _count: { members: db.members.filter((y) => y.workspaceId === w.id).length, projects: w.projects, teams: w.teams, attendanceRecords: w.attendanceRecords, vaultItems: w.vaultItems } },
           }
-        }),
+        })
+        if ((where.workspaceId as { not?: string } | undefined)?.not && db.afterAbsorbScan) { db.afterAbsorbScan(); db.afterAbsorbScan = null }
+        return rows
+      },
       create: async ({ data }: { data: { userId: string; workspaceId: string; role: string; attendanceRole?: string } }) => {
         if (db.members.some((x) => x.userId === data.userId && x.workspaceId === data.workspaceId)) throw new Error("P2002")
         const m: Member = {
@@ -162,6 +186,7 @@ vi.mock("@/lib/prisma", () => {
       },
     },
     teamMember: {
+      findMany: async ({ where }: { where: { teamId: string } }) => db.teamMembers.filter((x) => x.teamId === where.teamId).map((x) => ({ userId: x.userId })),
       createMany: async ({ data }: { data: Array<{ teamId: string; userId: string }> }) => {
         for (const d of data) if (!db.teamMembers.some((x) => x.teamId === d.teamId && x.userId === d.userId)) db.teamMembers.push({ teamId: d.teamId, userId: d.userId })
         return { count: data.length }
@@ -171,8 +196,12 @@ vi.mock("@/lib/prisma", () => {
       upsert: async ({ where, create, update }: { where: { workspaceId_inviteeId: { workspaceId: string; inviteeId: string } }; create: Partial<Invitation>; update: Partial<Invitation> }) => {
         const k = where.workspaceId_inviteeId
         const hit = db.invitations.find((i) => i.workspaceId === k.workspaceId && i.inviteeId === k.inviteeId)
-        if (hit) { Object.assign(hit, update, { updatedAt: new Date() }); return hit }
-        const row = { id: id("inv"), createdAt: new Date(), updatedAt: new Date(), respondedAt: null, ...create } as Invitation
+        if (hit) {
+          const { version, ...rest } = update as Partial<Invitation> & { version?: { increment: number } }
+          Object.assign(hit, rest, { updatedAt: new Date(), version: hit.version + (version?.increment ?? 0) })
+          return hit
+        }
+        const row = { id: id("inv"), createdAt: new Date(), updatedAt: new Date(), respondedAt: null, version: 1, ...create } as Invitation
         db.invitations.push(row)
         return row
       },
@@ -186,9 +215,66 @@ vi.mock("@/lib/prisma", () => {
         hits.forEach((i) => Object.assign(i, data))
         return { count: hits.length }
       },
+      update: async ({ where, data }: { where: { id: string }; data: Partial<Invitation> & { version?: { increment: number } } }) => {
+        const i = db.invitations.find((x) => x.id === where.id)!
+        const { version, ...rest } = data
+        Object.assign(i, rest, { version: i.version + (version?.increment ?? 0) })
+        return i
+      },
+    },
+    project: {
+      findUnique: async ({ where }: { where: { id: string } }) => {
+        const p = db.projects.find((x) => x.id === where.id)
+        return p ? { ...p, name: p.id, color: null, icon: null, status: "ACTIVE" } : null
+      },
+    },
+    teamProject: {
+      upsert: async ({ create }: { create: { teamId: string; projectId: string } }) => {
+        db.teamProjects.push(create)
+        return { id: `tp-${create.teamId}-${create.projectId}`, ...create, project: { id: create.projectId } }
+      },
+    },
+    // Raw SQL the invitation routes run inside transactions, interpreted against the fake tables.
+    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join("?")
+      if (sql.includes('FROM "WorkspaceInvitation"') && sql.includes("FOR UPDATE")) {
+        const [invId, invitee] = values as string[]
+        const i = db.invitations.find((x) => x.id === invId && (invitee === undefined || x.inviteeId === invitee))
+        return i ? [{ ...i }] : []
+      }
+      if (sql.includes('FROM "WorkspaceMember"') && sql.includes("FOR SHARE")) {
+        const [uid, wid] = values as string[]
+        const m = db.members.find((x) => x.userId === uid && x.workspaceId === wid)
+        return m ? [{ role: m.role }] : []
+      }
+      if (sql.includes('FROM "Workspace"') && sql.includes("FOR UPDATE")) return []
+      throw new Error(`unexpected $queryRaw: ${sql}`)
+    },
+    $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join("?")
+      if (!sql.includes('DELETE FROM "Workspace"')) throw new Error(`unexpected $executeRaw: ${sql}`)
+      const [wid, , uid] = values as string[]
+      const w = db.workspaces.find((x) => x.id === wid)
+      if (!w) return 0
+      const mine = db.members.find((m) => m.workspaceId === wid && m.userId === uid && m.role === "ONE_ABOVE_ALL")
+      const others = db.members.some((m) => m.workspaceId === wid && m.userId !== uid)
+      const content = w.projects + w.teams + w.attendanceRecords + w.vaultItems > 0 || db.projects.some((p) => p.workspaceId === wid)
+      if (!mine || others || content) return 0
+      db.workspaces = db.workspaces.filter((x) => x.id !== wid)
+      db.members = db.members.filter((m) => m.workspaceId !== wid)
+      return 1
     },
   }
-  Object.assign(prisma, { $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma) })
+  Object.assign(prisma.workspace, {
+    findUnique: async ({ where }: { where: { id: string } }) => {
+      const w = db.workspaces.find((x) => x.id === where.id)
+      return w ? { id: w.id, name: w.name, slug: w.id } : null
+    },
+  })
+  Object.assign(prisma, {
+    $transaction: async (arg: unknown) =>
+      Array.isArray(arg) ? Promise.all(arg) : (arg as (tx: unknown) => Promise<unknown>)(prisma),
+  })
   return { default: prisma, prisma }
 })
 
@@ -199,6 +285,7 @@ import { POST as decline } from "@/app/api/workspaces/invitations/[invitationId]
 import { GET as workspaceInvitations } from "@/app/api/workspaces/members/invitations/route"
 import { DELETE as cancel } from "@/app/api/workspaces/members/invitations/[invitationId]/route"
 import { POST as teamsPost } from "@/app/api/teams/route"
+import { POST as controlRoomAdd } from "@/app/api/admin/users/[userId]/workspace-memberships/route"
 
 const json = (method: string, url: string, body?: unknown) =>
   new NextRequest(`http://localhost${url}`, { method, ...(body !== undefined ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) })
@@ -230,6 +317,10 @@ beforeEach(() => {
   db.emails = []
   db.teams = []
   db.teamMembers = []
+  db.projects = []
+  db.teamProjects = []
+  db.afterAbsorbScan = null
+  db.testNo++
   // The attacker: a self-signup, One Above All of their own (fresh) workspace.
   addUser("attacker", "+6281111111111"); addWorkspace("ws-attacker", "Attacker's workspace"); addMember("attacker", "ws-attacker", "ONE_ABOVE_ALL")
   // The victim: another self-signup with an empty personal workspace and a personal phone number.
@@ -329,11 +420,11 @@ describe("the invitee answers", () => {
     await inviteVictim()
     const inv = db.invitations[0]
     as("other")
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(404)
-    expect((await decline(json("POST", "/x"), params(inv.id))).status).toBe(404)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(404)
+    expect((await decline(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(404)
     // Not even the inviter.
     as("attacker")
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(404)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(404)
     expect(inv.status).toBe("PENDING")
     expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
   })
@@ -342,19 +433,19 @@ describe("the invitee answers", () => {
     await inviteVictim()
     const inv = db.invitations[0]
     as("victim")
-    const res = await accept(json("POST", "/x", {}), params(inv.id))
+    const res = await accept(json("POST", "/x", { version: 1 }), params(inv.id))
     expect(res.status).toBe(200)
     expect(db.members.find((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")?.role).toBe("MANAGER")
     expect(inv.status).toBe("ACCEPTED")
     // Without the invitee's own absorb choice the personal workspace stays.
     expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(409)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(409)
   })
 
   it("accept absorbs the empty personal workspace only when the invitee asks", async () => {
     await inviteVictim()
     as("victim")
-    const body = await (await accept(json("POST", "/x", { absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
+    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
     expect(body.absorbed).toEqual(["Victim's workspace"])
     expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(false)
   })
@@ -363,9 +454,9 @@ describe("the invitee answers", () => {
     await inviteVictim()
     const inv = db.invitations[0]
     as("victim")
-    expect((await decline(json("POST", "/x"), params(inv.id))).status).toBe(200)
+    expect((await decline(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(200)
     expect(inv.status).toBe("DECLINED")
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(409)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(409)
     expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
   })
 
@@ -374,7 +465,7 @@ describe("the invitee answers", () => {
     const inv = db.invitations[0]
     inv.expiresAt = new Date(Date.now() - 1000)
     as("victim")
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(410)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(410)
     expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
   })
 
@@ -383,7 +474,7 @@ describe("the invitee answers", () => {
     const inv = db.invitations[0]
     db.members.find((m) => m.userId === "attacker" && m.workspaceId === "ws-attacker")!.role = "STAFF"
     as("victim")
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(409)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(409)
     expect(inv.status).toBe("CANCELLED")
     expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
   })
@@ -411,16 +502,16 @@ describe("the inviting side", () => {
     await inviteVictim({ role: "BOD" })
     const inv = db.invitations[0]
     as("other")
-    expect((await cancel(json("DELETE", "/x"), params(inv.id))).status).toBe(404)
+    expect((await cancel(json("DELETE", "/x?version=1"), params(inv.id))).status).toBe(404)
     as("staff")
-    expect((await cancel(json("DELETE", "/x"), params(inv.id))).status).toBe(403)
+    expect((await cancel(json("DELETE", "/x?version=1"), params(inv.id))).status).toBe(403)
     as("bod")
-    expect((await cancel(json("DELETE", "/x"), params(inv.id))).status).toBe(403)
+    expect((await cancel(json("DELETE", "/x?version=1"), params(inv.id))).status).toBe(403)
     as("attacker")
-    expect((await cancel(json("DELETE", "/x"), params(inv.id))).status).toBe(200)
+    expect((await cancel(json("DELETE", "/x?version=1"), params(inv.id))).status).toBe(200)
     expect(inv.status).toBe("CANCELLED")
     as("victim")
-    expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(409)
+    expect((await accept(json("POST", "/x", { version: 1 }), params(inv.id))).status).toBe(409)
   })
 })
 
@@ -479,5 +570,166 @@ describe("POST /api/teams add-member: the same hole, through a team", () => {
     const created = db.users.find((u) => u.email === "fresh@example.test")!
     expect(db.members.some((m) => m.userId === created.id && m.workspaceId === "ws-attacker")).toBe(true)
     expect(db.teamMembers.some((m) => m.userId === created.id)).toBe(true)
+  })
+})
+
+describe("Control Room (POST /api/admin/users/[userId]/workspace-memberships): admins need consent too", () => {
+  const add = (userId: string, body: Record<string, unknown>) =>
+    controlRoomAdd(json("POST", `/api/admin/users/${userId}/workspace-memberships`, body), { params: Promise.resolve({ userId }) })
+
+  it("an existing account gets a pending invitation, not a membership", async () => {
+    as("attacker")
+    const res = await add("victim", { workspaceId: "ws-attacker", role: "MANAGER" })
+    const body = await res.json()
+    expect(res.status).toBe(201)
+    expect(body.status).toBe("pending")
+    expect(body.membership).toBeNull()
+    expect(body.invitation).toMatchObject({ role: "MANAGER", version: 1, status: "PENDING" })
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+    expect(db.invitations.map((i) => [i.inviteeId, i.workspaceId, i.role])).toEqual([["victim", "ws-attacker", "MANAGER"]])
+    expect(db.notified.map((n) => n.userId)).toEqual(["victim"])
+  })
+
+  it("still refuses a caller below BoD in that workspace, writing nothing", async () => {
+    as("staff")
+    expect((await add("victim", { workspaceId: "ws-attacker", role: "STAFF" })).status).toBe(403)
+    expect(db.invitations).toHaveLength(0)
+  })
+})
+
+describe("POST /api/teams link-project: stale team rows do not bring anyone back", () => {
+  it("creates no WorkspaceMember for a team member who is no longer in the workspace", async () => {
+    db.teams.push({ id: "team-a", name: "Crew", workspaceId: "ws-attacker" })
+    db.projects.push({ id: "p-1", workspaceId: "ws-attacker" })
+    // "victim" was removed from ws-attacker (or never in it) but still has a TeamMember row.
+    db.teamMembers.push({ teamId: "team-a", userId: "victim" }, { teamId: "team-a", userId: "staff" })
+    as("attacker")
+    const res = await teamsPost(json("POST", "/api/teams", { action: "link-project", teamId: "team-a", projectId: "p-1" }))
+    expect(res.status).toBe(201)
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+  })
+
+  it("syncTeamProjectAccess grants the project only to team members still in the workspace", async () => {
+    const { syncTeamProjectAccess } = await vi.importActual<typeof import("@/lib/team-sync")>("@/lib/team-sync")
+    const created: Array<{ userId: string }> = []
+    const inWs = new Set(["staff"])
+    const fake = {
+      team: { findUnique: async () => ({ workspaceId: "ws-attacker" }) },
+      teamMember: {
+        findMany: async ({ where }: { where: { user?: { workspaceMembers: { some: { workspaceId: string } } } } }) =>
+          [{ userId: "staff" }, { userId: "victim" }].filter((r) => !where.user || inWs.has(r.userId)),
+      },
+      projectMember: {
+        findMany: async () => [],
+        createMany: async ({ data }: { data: Array<{ userId: string }> }) => { created.push(...data); return { count: data.length } },
+        updateMany: async () => ({ count: 0 }),
+      },
+    }
+    await syncTeamProjectAccess("team-a", "p-1", fake as never)
+    expect(created.map((r) => r.userId)).toEqual(["staff"])
+  })
+})
+
+describe("an invitation's version: nobody accepts a role they never saw", () => {
+  it("a re-invite bumps the version; accepting the version seen before is refused and joins nobody", async () => {
+    await inviteVictim({ role: "STAFF" })
+    as("victim")
+    const seen = (await (await myInvitations()).json()).invitations[0]
+    expect(seen).toMatchObject({ role: "STAFF", version: 1 })
+    await inviteVictim({ role: "MANAGER" }) // same row, same id, new role
+    expect(db.invitations[0].id).toBe(seen.id)
+    expect(db.invitations[0].version).toBe(2)
+    as("victim")
+    const res = await accept(json("POST", "/x", { version: seen.version }), params(seen.id))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ code: "INVITATION_CHANGED", status: "changed", version: 2 })
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+    expect(db.invitations[0].status).toBe("PENDING")
+    // Accepting what is shown now gives the role shown now.
+    expect((await accept(json("POST", "/x", { version: 2 }), params(seen.id))).status).toBe(200)
+    expect(db.members.find((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")?.role).toBe("MANAGER")
+  })
+
+  it("accept and decline without a version are refused", async () => {
+    await inviteVictim()
+    as("victim")
+    expect((await accept(json("POST", "/x", {}), params(db.invitations[0].id))).status).toBe(400)
+    expect((await decline(json("POST", "/x", {}), params(db.invitations[0].id))).status).toBe(400)
+    expect(db.invitations[0].status).toBe("PENDING")
+  })
+
+  it("decline of a changed invitation is refused", async () => {
+    await inviteVictim()
+    await inviteVictim({ role: "STAFF" })
+    as("victim")
+    expect((await decline(json("POST", "/x", { version: 1 }), params(db.invitations[0].id))).status).toBe(409)
+    expect(db.invitations[0].status).toBe("PENDING")
+  })
+
+  it("cancel needs the version the admin saw, and the list returns it", async () => {
+    await inviteVictim({ role: "STAFF" })
+    as("bod")
+    const listed = (await (await workspaceInvitations(json("GET", "/api/workspaces/members/invitations?workspaceId=ws-attacker"))).json()).invitations[0]
+    expect(listed.version).toBe(1)
+    await inviteVictim({ role: "STAFF" })
+    as("bod")
+    expect((await cancel(json("DELETE", "/x"), params(listed.id))).status).toBe(400)
+    expect((await cancel(json("DELETE", `/x?version=${listed.version}`), params(listed.id))).status).toBe(409)
+    expect((await cancel(json("DELETE", "/x?version=2"), params(listed.id))).status).toBe(200)
+  })
+
+  it("the inviter's rights are checked against the role of the version accepted", async () => {
+    // The BoD invites as Staff (allowed); a One Above All re-invites the same person as BoD (only they may).
+    // If the BoD inviter were checked against an older read, a stale "Staff" check could let a BoD role through.
+    as("bod")
+    await postMember(json("POST", "/api/workspaces/members", { email: "victim@example.test", workspaceId: "ws-attacker", role: "STAFF" }))
+    await inviteVictim({ role: "BOD" })
+    expect(db.invitations[0]).toMatchObject({ role: "BOD", inviterId: "attacker", version: 2 })
+    db.members.find((m) => m.userId === "attacker" && m.workspaceId === "ws-attacker")!.role = "BOD" // demoted: may no longer give BOD
+    as("victim")
+    expect((await accept(json("POST", "/x", { version: 2 }), params(db.invitations[0].id))).status).toBe(409)
+    expect(db.invitations[0].status).toBe("CANCELLED")
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+  })
+})
+
+describe("absorbing a personal workspace never deletes what is not provably empty and solely the invitee's", () => {
+  it("content added after the scan keeps the workspace", async () => {
+    await inviteVictim()
+    db.afterAbsorbScan = () => { db.projects.push({ id: "p-late", workspaceId: "ws-victim" }); db.workspaces.find((w) => w.id === "ws-victim")!.projects = 1 }
+    as("victim")
+    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
+    expect(body.absorbed).toEqual([])
+    expect(body.kept).toEqual(["Victim's workspace"])
+    expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
+  })
+
+  it("a member who joined after the scan keeps the workspace", async () => {
+    await inviteVictim()
+    db.afterAbsorbScan = () => { addMember("other", "ws-victim", "STAFF") }
+    as("victim")
+    await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))
+    expect(db.workspaces.some((w) => w.id === "ws-victim")).toBe(true)
+    expect(db.members.some((m) => m.userId === "other" && m.workspaceId === "ws-victim")).toBe(true)
+  })
+
+  it("a workspace the invitee does not own (not One Above All there) is never deleted", async () => {
+    addWorkspace("ws-lonely", "Somebody else's empty workspace"); addMember("victim", "ws-lonely", "STAFF")
+    await inviteVictim()
+    as("victim")
+    const body = await (await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))).json()
+    expect(db.workspaces.some((w) => w.id === "ws-lonely")).toBe(true)
+    expect(body.kept).toContain("Somebody else's empty workspace")
+    expect(body.absorbed).toEqual(["Victim's workspace"])
+  })
+
+  it("the company workspace is never absorbed", async () => {
+    db.members = db.members.filter((m) => m.userId !== "victim")
+    db.workspaces = db.workspaces.filter((w) => w.id !== "ws-victim")
+    addWorkspace("ws-org", "Company"); addMember("victim", "ws-org", "ONE_ABOVE_ALL")
+    await inviteVictim()
+    as("victim")
+    await accept(json("POST", "/x", { version: 1, absorbPersonalWorkspace: true }), params(db.invitations[0].id))
+    expect(db.workspaces.some((w) => w.id === "ws-org")).toBe(true)
   })
 })
