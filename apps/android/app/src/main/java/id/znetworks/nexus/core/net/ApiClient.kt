@@ -1,7 +1,9 @@
 package id.znetworks.nexus.core.net
 
 import id.znetworks.nexus.core.session.Session
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -204,7 +206,7 @@ class ApiClient(
          * here ends nothing.
          */
         asSession: Session? = null,
-    ): T {
+    ): T = withContext(Dispatchers.IO) {
         val session = asSession ?: if (authed) sessionProvider() else null
         val prepared = request.newBuilder().apply {
             if (session != null && mayCarrySession(request.url.host)) {
@@ -223,6 +225,7 @@ class ApiClient(
             throw ApiError.Transport(e)
         }
 
+        // await() hands back headers; reading the body can still block on the socket.
         response.use { res ->
             val raw = try {
                 res.body.string()
@@ -230,7 +233,7 @@ class ApiClient(
                 throw ApiError.Transport(e)
             }
             if (res.isSuccessful) {
-                return try {
+                return@withContext try {
                     json.decodeFromString(serializer, raw.ifBlank { "{}" })
                 } catch (e: Exception) {
                     throw ApiError.Decoding(e)
