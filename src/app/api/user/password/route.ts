@@ -45,6 +45,7 @@ export async function POST(req: NextRequest) {
     // bump would sign out the very person who just changed their password. A password reset always
     // bumps.
     const fromWeb = isWebClientTag(req.headers.get('x-nexus-client'))
+    const bumpedAt = new Date()
     const updated = await prisma.user.update({
       where: { id: session.user.id },
       data: { password: hashedPassword, ...(fromWeb && { sessionVersion: { increment: 1 } }) },
@@ -57,7 +58,7 @@ export async function POST(req: NextRequest) {
     if (fromWeb) {
       try {
         const keep = await reissueSessionCookie(res, updated, updated.sessionVersion, req.headers)
-        await markSessionsEnded(updated.id, keep)
+        await markSessionsEnded(updated.id, bumpedAt, keep)
       } catch (error) {
         // The password IS changed; at worst this browser signs in again with it.
         console.error('password change: session re-issue failed', error)

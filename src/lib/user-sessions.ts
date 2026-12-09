@@ -91,6 +91,8 @@ export async function recordUserSession(input: {
         userId: input.userId,
         token: input.sid,
         ...requestOrigin(input.headers),
+        // The app's clock, like the token's iat beside it: the cutoffs below compare the two.
+        createdAt: new Date(now),
         expiresAt: input.expiresAt ?? new Date(now + FALLBACK_LIFETIME_MS),
       }],
       skipDuplicates: true,
@@ -312,16 +314,29 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
 }
 
 /**
- * Every session of this user except `keepKey`: rows revoked, and a cutoff so that a token which has not
- * shown up since (no row yet) is refused too.
+ * "Issued before the cutoff", the same in every place that asks (the ledger rows here, the jwt callback and
+ * handshake via sessionStatus, the sockets via SESSIONS_ENDED): a token's `iat` is whole seconds, so the
+ * cutoff is put on the next whole second. Then `iat * 1000 < cutoff` is exact: every token issued before
+ * it is caught, and a login made after it — even in the same second as the click — is not.
+ */
+export function cutoffAfter(ms: number): number {
+  return Math.floor(ms / 1000) * 1000 + 1000
+}
+
+/**
+ * Every session of this user except `keepKey` that was issued before now: rows revoked, and a cutoff so
+ * that a token which has not shown up since (no row yet) is refused too. A login made after the cutoff is
+ * left alone. Waits for the cutoff (under a second) so every row issued before it is already written.
  */
 export async function revokeOtherSessions(userId: string, keepKey: string | null): Promise<number> {
   // Cutoff first, rows second: a row created concurrently is either found here or, when its creator
   // reads the cutoff again after inserting (sessionStatus), refused there.
-  const cutoff = new Date()
+  const cutoff = new Date(cutoffAfter(Date.now()))
   await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: cutoff } })
+  const wait = cutoff.getTime() - Date.now()
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait))
   const rows = await prisma.userSession.findMany({
-    where: { userId, revoked: false, ...(keepKey && { token: { not: keepKey } }) },
+    where: { userId, revoked: false, createdAt: { lt: cutoff }, ...(keepKey && { token: { not: keepKey } }) },
     select: { token: true },
   })
   const revoked = await revokeSessionKeys(userId, rows.map((r) => r.token))
@@ -333,11 +348,20 @@ export async function revokeOtherSessions(userId: string, keepKey: string | null
 /**
  * After a sessionVersion bump (password reset, admin reset, password change from the web) every
  * existing token is already refused by the version check; this only takes their rows off the list.
+ * `bumpedAt` is a time taken BEFORE the bump: only rows issued before it are touched, so a login made after
+ * the bump (it carries the new version) keeps its row. Rows of the bump's own second are left too (a lazily
+ * recorded row holds its token's whole-second iat, so it cannot be told from a login just after): the
+ * version check refuses those tokens anyway, and they leave the list when they expire.
  */
-export async function markSessionsEnded(userId: string, keepKey?: string | null): Promise<void> {
+export async function markSessionsEnded(userId: string, bumpedAt: Date, keepKey?: string | null): Promise<void> {
   try {
     await prisma.userSession.updateMany({
-      where: { userId, revoked: false, ...(keepKey && { token: { not: keepKey } }) },
+      where: {
+        userId,
+        revoked: false,
+        createdAt: { lt: new Date(Math.floor(bumpedAt.getTime() / 1000) * 1000) },
+        ...(keepKey && { token: { not: keepKey } }),
+      },
       data: { revoked: true },
     })
   } catch (e) {

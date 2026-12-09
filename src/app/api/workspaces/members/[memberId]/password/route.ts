@@ -58,12 +58,12 @@ export async function POST(
     const hashed = await bcrypt.hash(password, 12)
     // A BoD set this password, not the owner (resetting your own is refused above): every session the
     // owner has ends (lib/session-version.ts), as after a reset by email.
+    const bumpedAt = new Date()
     await prisma.user.update({
       where: { id: targetMember.user.id },
       data: { password: hashed, sessionVersion: { increment: 1 } },
     })
-    await markSessionsEnded(targetMember.user.id)
-    await markSessionsEnded(targetMember.user.id)
+    await markSessionsEnded(targetMember.user.id, bumpedAt)
 
     // Log the EVENT (who reset whose password, when, from where) — never the password value.
     const targetLabel = targetMember.user.name ?? targetMember.user.email ?? targetMember.user.id

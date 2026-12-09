@@ -23,7 +23,7 @@ const m = vi.hoisted(() => ({
   // The cookie value names a token here; a real JWT is not the point.
   tokens: new Map<string, Tok>(),
   // UserSession rows by key (`token` column) and RevokedSession keys.
-  rows: new Map<string, { userId: string; revoked: boolean; lastActiveAt: Date; expiresAt: Date }>(),
+  rows: new Map<string, { userId: string; revoked: boolean; lastActiveAt: Date; expiresAt: Date; createdAt: Date }>(),
   revoked: new Set<string>(),
   // Session keys whose ledger read fails (the database blinking).
   failRows: new Set<string>(),
@@ -31,6 +31,8 @@ const m = vi.hoisted(() => ({
   failSweep: false,
   // Session key → a gate its next ledger read waits on, holding what it read before waiting (a stale read).
   rowGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
+  // A one-shot gate on the row list "sign out other sessions" reads (where revoked = false).
+  listGate: null as { entered: () => void; release: Promise<void> } | null,
   // userId → a gate the handshake's room read waits on (to revoke while a handshake is in flight).
   roomGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
   // What app-logout's decode() answers, and old → new user ids (lib/legacy-ids.ts).
@@ -69,8 +71,9 @@ vi.mock("pg", async () => {
 })
 
 vi.mock("@/lib/prisma", () => {
-  type Where = { token?: string | { in?: string[]; not?: string }; userId?: string; revoked?: boolean }
-  const matches = (key: string, row: { userId: string; revoked: boolean }, w: Where) => {
+  type Where = { token?: string | { in?: string[]; not?: string }; userId?: string; revoked?: boolean; createdAt?: { lt?: Date } }
+  const matches = (key: string, row: { userId: string; revoked: boolean; createdAt: Date }, w: Where) => {
+    if (w.createdAt?.lt && !(row.createdAt.getTime() < w.createdAt.lt.getTime())) return false
     if (w.userId && row.userId !== w.userId) return false
     if (w.revoked !== undefined && row.revoked !== w.revoked) return false
     if (typeof w.token === "string" && key !== w.token) return false
@@ -107,10 +110,13 @@ vi.mock("@/lib/prisma", () => {
         if (gate) { m.rowGates.delete(where.token); gate.entered(); await gate.release }
         return read
       },
-      findMany: async ({ where }: { where: Where }) =>
-        [...m.rows].filter(([k, r]) => matches(k, r, where)).map(([token, r]) => ({ token, expiresAt: r.expiresAt, revoked: r.revoked, userId: r.userId })),
-      createMany: async ({ data }: { data: Array<{ token: string; userId: string; expiresAt: Date }> }) => {
-        for (const d of data) if (!m.rows.has(d.token)) m.rows.set(d.token, { userId: d.userId, revoked: false, lastActiveAt: new Date(), expiresAt: d.expiresAt })
+      findMany: async ({ where }: { where: Where }) => {
+        const gate = where.revoked === false ? m.listGate : null
+        if (gate) { m.listGate = null; gate.entered(); await gate.release }
+        return [...m.rows].filter(([k, r]) => matches(k, r, where)).map(([token, r]) => ({ token, expiresAt: r.expiresAt, revoked: r.revoked, userId: r.userId }))
+      },
+      createMany: async ({ data }: { data: Array<{ token: string; userId: string; expiresAt: Date; createdAt?: Date }> }) => {
+        for (const d of data) if (!m.rows.has(d.token)) m.rows.set(d.token, { userId: d.userId, revoked: false, lastActiveAt: new Date(), expiresAt: d.expiresAt, createdAt: d.createdAt ?? new Date() })
         return { count: data.length }
       },
       updateMany: async ({ where, data }: { where: Where; data: { revoked?: boolean } }) => {
@@ -146,7 +152,7 @@ vi.mock("@/lib/audit-query", () => ({ resolveAuditAccess: async () => ({ ok: fal
 
 import { NextRequest } from "next/server"
 import { eventBus, BUS_EVENTS, setBusPublisher } from "@/lib/event-bus"
-import { forgetSessionKeys, markSessionsEnded, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
+import { cutoffAfter, forgetSessionKeys, markSessionsEnded, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { startRealtimeBridge } from "@/lib/realtime-bridge"
 import { POST as appLogout } from "@/app/api/auth/app-logout/route"
@@ -158,12 +164,14 @@ const nowSec = () => Math.floor(Date.now() / 1000)
 let n = 0
 
 /** A token for this user with a fresh sid (each test its own, so the per-process cache never carries over). */
-function mint(userId: string, opts: { iat?: number; row?: boolean; sid?: string | null; version?: number } = {}): { name: string; sid: string | undefined } {
+function mint(userId: string, opts: { iat?: number; row?: boolean; sid?: string | null; version?: number; createdAt?: number } = {}): { name: string; sid: string | undefined } {
   const name = `t${++n}`
   const sid = opts.sid === null ? undefined : opts.sid ?? `sid-${n}`
   const iat = opts.iat ?? nowSec()
   m.tokens.set(name, { id: userId, sid, iat, exp: iat + 3600, sessionVersion: opts.version ?? 1 })
-  if (sid && opts.row !== false) m.rows.set(sid, { userId, revoked: false, lastActiveAt: new Date(), expiresAt: new Date(Date.now() + 3600_000) })
+  // Recorded at sign-in, just after the token was issued (lib/user-sessions.ts recordUserSession).
+  const createdAt = new Date(opts.createdAt ?? Math.max(Date.now(), iat * 1000))
+  if (sid && opts.row !== false) m.rows.set(sid, { userId, revoked: false, lastActiveAt: new Date(), expiresAt: new Date(Date.now() + 3600_000), createdAt })
   return { name, sid }
 }
 
@@ -296,7 +304,8 @@ describe("signing a session out closes its live sockets, and only its", () => {
     const noRow = mint("u-alice")
     const [sKeep, sGone, sNoRow] = await Promise.all([connected(keep.name), connected(gone.name), connected(noRow.name)])
     m.rows.delete(noRow.sid!) // its handshake could not record one
-    const [rKeep, rGone, rNoRow] = [disconnectReason(sKeep), disconnectReason(sGone), disconnectReason(sNoRow)]
+    // revokeOtherSessions waits for its whole-second cutoff (under a second).
+    const [rKeep, rGone, rNoRow] = [disconnectReason(sKeep, 2_000), disconnectReason(sGone, 2_000), disconnectReason(sNoRow, 2_000)]
 
     await revokeOtherSessions("u-alice", keep.sid!)
 
@@ -313,12 +322,13 @@ describe("signing a session out closes its live sockets, and only its", () => {
     const bob = mint("u-bob")
     const [sGone, sBob] = await Promise.all([connected(gone.name), connected(bob.name)])
     // The bump (a web password change): this browser's fresh cookie carries the new version.
+    const bumpedAt = new Date()
     m.users.get("u-alice")!.sessionVersion = 2
     const keep = mint("u-alice", { version: 2 })
     const sKeep = await connected(keep.name)
     const [rKeep, rGone, rBob] = [disconnectReason(sKeep), disconnectReason(sGone), disconnectReason(sBob)]
 
-    await markSessionsEnded("u-alice", keep.sid)
+    await markSessionsEnded("u-alice", bumpedAt, keep.sid)
 
     expect(await rGone).toBe("transport close")
     expect(await rKeep).toBeNull()
@@ -536,5 +546,85 @@ describe("a sign-out names the sessions it ended: a login made after it is left 
     eventBus.deliverRemote(BUS_EVENTS.SESSIONS_ENDED, { userId: "u-alice", belowVersion: 3 })
     expect(await r2).toBe("transport close")
     expect(await r3).toBeNull()
+  })
+})
+
+describe("only sessions issued before the cutoff or the bump are revoked, at the tokens' whole-second resolution", () => {
+  it("the cutoff sits on a whole second, so 'issued before it' is exact for a seconds iat", () => {
+    expect(cutoffAfter(Date.UTC(2026, 11, 9, 9, 0, 0, 1))).toBe(Date.UTC(2026, 11, 9, 9, 0, 1, 0))
+    expect(cutoffAfter(Date.UTC(2026, 11, 9, 9, 0, 0, 999))).toBe(Date.UTC(2026, 11, 9, 9, 0, 1, 0))
+    expect(cutoffAfter(Date.UTC(2026, 11, 9, 9, 0, 1, 0))).toBe(Date.UTC(2026, 11, 9, 9, 0, 2, 0))
+  })
+
+  it("'sign out other sessions': an older session is still refused; a login in the cutoff's own second survives (ledger, HTTP, socket)", async () => {
+    const keep = mint("u-alice")
+    const old = mint("u-alice", { iat: nowSec() - 30, createdAt: Date.now() - 30_000 })
+    const [sKeep, sOld] = await Promise.all([connected(keep.name), connected(old.name)])
+    const rOld = disconnectReason(sOld, 3_000)
+
+    let entered!: () => void
+    const listing = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.listGate = { entered, release: new Promise<void>((r) => { release = r }) }
+    const revoking = revokeOtherSessions("u-alice", keep.sid!)
+    await listing // the cutoff is stamped and reached; the rows are about to be read
+    const cutoff = m.users.get("u-alice")!.sessionsCutoffAt!.getTime()
+    // New devices sign in in the cutoff's own second (iat is whole seconds), after it: one recorded in the
+    // ledger, one not (its first request will record it).
+    const fresh = mint("u-alice", { iat: Math.floor(cutoff / 1000), createdAt: cutoff + 1 })
+    const freshNoRow = mint("u-alice", { iat: Math.floor(cutoff / 1000), row: false })
+    const [sFresh, sFreshNoRow] = await Promise.all([connected(fresh.name), connected(freshNoRow.name)])
+    const [rFresh, rFreshNoRow] = [disconnectReason(sFresh, 1_000), disconnectReason(sFreshNoRow, 1_000)]
+    release()
+    await revoking
+
+    // The attack still fails.
+    expect(m.rows.get(old.sid!)!.revoked).toBe(true)
+    expect(await rOld).toBe("transport close")
+    expect((await attempt(old.name)).result).toBe("Invalid session")
+    // The logins made after the cutoff are untouched: ledger, HTTP rule, sockets.
+    expect(m.rows.get(fresh.sid!)!.revoked).toBe(false)
+    expect(m.rows.get(freshNoRow.sid!)!.revoked).toBe(false)
+    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
+    expect(await sessionRejected(m.tokens.get(fresh.name)!, "u-alice", cutoffAt)).toBe(false)
+    expect(await sessionRejected(m.tokens.get(freshNoRow.name)!, "u-alice", cutoffAt)).toBe(false)
+    expect(await rFresh).toBeNull()
+    expect(await rFreshNoRow).toBeNull()
+    expect(sKeep.connected).toBe(true)
+  })
+
+  it("a row-less token of the cutoff's own second is let in, one of the second before is refused", async () => {
+    const cutoffMs = cutoffAfter(Date.now()) - 1000 // a whole second already past
+    m.users.get("u-alice")!.sessionsCutoffAt = new Date(cutoffMs)
+    const before = mint("u-alice", { iat: cutoffMs / 1000 - 1, row: false })
+    const at = mint("u-alice", { iat: cutoffMs / 1000, row: false })
+    expect((await attempt(before.name)).result).toBe("Invalid session")
+    await connected(at.name)
+  })
+
+  it("password reset (no keepKey): rows issued before the bump are ended, a login just after it in the same second keeps its row", async () => {
+    const bumpedAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 400) // mid-second
+    const old = mint("u-alice", { iat: bumpedAt.getTime() / 1000 - 5, createdAt: bumpedAt.getTime() - 5_000 })
+    const sameSecondBefore = mint("u-alice", { iat: Math.floor(bumpedAt.getTime() / 1000), createdAt: bumpedAt.getTime() - 100 })
+    const sOld = await connected(old.name)
+    const sSame = await connected(sameSecondBefore.name)
+    const [rOld, rSame] = [disconnectReason(sOld), disconnectReason(sSame)]
+    // The bump commits; then the person signs in again with the new password, still in that second.
+    m.users.get("u-alice")!.sessionVersion = 2
+    const fresh = mint("u-alice", { version: 2, iat: Math.floor(bumpedAt.getTime() / 1000), createdAt: bumpedAt.getTime() + 50 })
+    const sFresh = await connected(fresh.name)
+    const rFresh = disconnectReason(sFresh)
+
+    await markSessionsEnded("u-alice", bumpedAt)
+
+    expect(m.rows.get(old.sid!)!.revoked).toBe(true)
+    expect(m.rows.get(fresh.sid!)!.revoked).toBe(false)
+    expect(await sessionRejected(m.tokens.get(fresh.name)!, "u-alice", null)).toBe(false)
+    expect(await rFresh).toBeNull()
+    // Both old sessions are refused by the version check, the same-second one included.
+    expect(await rOld).toBe("transport close")
+    expect(await rSame).toBe("transport close")
+    expect((await attempt(old.name)).result).toBe("Invalid session")
+    expect((await attempt(sameSecondBefore.name)).result).toBe("Invalid session")
   })
 })
