@@ -1,5 +1,6 @@
 import prisma from "@/lib/prisma"
 import { reportableUserIds } from "@/lib/attendance-approvers"
+import { getAttendanceWorkspaceContext } from "@/lib/attendance"
 import { isBodPlus } from "@/lib/complaints"
 
 /**
@@ -9,7 +10,8 @@ import { isBodPlus } from "@/lib/complaints"
  * nobody's (the route answers 404).
  *
  *   attendance/<name>           AttendanceRecord check-in / check-out selfie
- *   attendance/requests/<name>  AttendanceRequest supporting document, or a record's correction evidence
+ *   attendance/requests/<name>  AttendanceRequest supporting document (the request's read rule), or a
+ *                               record's correction evidence (the record's read rule)
  *   complaints/<name>           Complaint evidence (legacy column or ComplaintAttachment)
  */
 
@@ -21,7 +23,7 @@ export const COMPLAINT_FILE_PREFIX = "/api/files/complaints/"
 // so a wrong or forged id finds nothing and the lookup falls back to the plain URL match.
 const OWNER_HINT_RE = /^(?:checkin|checkout|request|override)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-/i
 
-type AttendanceOwner = { userId: string; workspaceId: string }
+type AttendanceOwner = { kind: "record" | "request"; userId: string; workspaceId: string }
 
 async function attendanceRowFor(url: string, userId?: string): Promise<AttendanceOwner | null> {
   const select = { userId: true, workspaceId: true } as const
@@ -30,11 +32,12 @@ async function attendanceRowFor(url: string, userId?: string): Promise<Attendanc
     where: { ...byUser, OR: [{ checkInPhotoUrl: url }, { checkOutPhotoUrl: url }, { correctionEvidenceUrl: url }] },
     select,
   })
-  if (record) return record
-  return prisma.attendanceRequest.findFirst({ where: { ...byUser, supportingDocumentUrl: url }, select })
+  if (record) return { kind: "record", ...record }
+  const request = await prisma.attendanceRequest.findFirst({ where: { ...byUser, supportingDocumentUrl: url }, select })
+  return request ? { kind: "request", ...request } : null
 }
 
-/** The person and workspace an attendance file belongs to, or null when no record or request carries it. */
+/** The row an attendance file belongs to (record or request), or null when none carries it. */
 export async function attendanceFileOwner(url: string): Promise<AttendanceOwner | null> {
   if (!url.startsWith(ATTENDANCE_FILE_PREFIX)) return null
   const name = url.slice(url.lastIndexOf("/") + 1)
@@ -47,15 +50,37 @@ export async function attendanceFileOwner(url: string): Promise<AttendanceOwner 
 }
 
 /**
- * The read rule of the attendance record itself (GET /api/attendance/records/[recordId]/trail,
- * /api/members/[userId]/record): the person it belongs to, or a viewer whose attendance scope
- * (reportableUserIds: BoD / One Above All / Staff Management the whole workspace, a manager their
- * direct reports) covers that person in that workspace.
+ * Whose attendance requests `viewerId` may read in their workspace: the read side of GET
+ * /api/attendance/requests (scope=workspace / approvals). A reviewer sees their approval scope
+ * (approvalScopeUserIds: a manager their direct reports, a BoD their own tree, One Above All
+ * everyone = null); Staff Management without review rights reads the whole workspace (null);
+ * anyone else only their own requests ([]).
+ */
+async function attendanceRequestReadScope(viewerId: string): Promise<{ workspaceId: string | null; userIds: string[] | null }> {
+  const context = await getAttendanceWorkspaceContext(viewerId)
+  const workspaceId = context.workspace?.id ?? null
+  if (!context.canReviewAttendanceRequests) {
+    return { workspaceId, userIds: context.attendanceReadOnlyViewer ? null : [] }
+  }
+  return { workspaceId, userIds: context.approvalScopeUserIds }
+}
+
+/**
+ * Who may load an attendance file. The person it belongs to always. Otherwise:
+ * - a record's file (check-in/out selfie, correction evidence): the record's read rule (GET
+ *   /api/attendance/records/[recordId]/trail, /api/members/[userId]/record): a viewer whose
+ *   attendance scope (reportableUserIds) covers that person in that workspace;
+ * - a request's supporting document: the request's read rule (attendanceRequestReadScope above).
  */
 export async function canReadAttendanceFile(viewerId: string, url: string): Promise<boolean> {
   const owner = await attendanceFileOwner(url)
   if (!owner) return false
   if (owner.userId === viewerId) return true
+  if (owner.kind === "request") {
+    const scope = await attendanceRequestReadScope(viewerId)
+    if (scope.workspaceId !== owner.workspaceId) return false
+    return scope.userIds === null || scope.userIds.includes(owner.userId)
+  }
   const scope = await reportableUserIds(viewerId, { attendance: true })
   return scope.workspaceId === owner.workspaceId && scope.userIds.includes(owner.userId)
 }

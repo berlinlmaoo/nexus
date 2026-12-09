@@ -21,6 +21,8 @@ const BOD = '0190a000-0000-7000-8000-000000000003' // BoD of the same workspace
 const STRANGER = '0190a000-0000-7000-8000-000000000004' // same workspace, no relation
 const OUTSIDER = '0190a000-0000-7000-8000-000000000005' // BoD of ANOTHER workspace
 const VIEWALL = '0190a000-0000-7000-8000-000000000006' // Staff Management (read-only, whole workspace)
+const BOD_OTHER_TREE = '0190a000-0000-7000-8000-000000000007' // BoD of the same workspace, EMP not in their tree
+const OAA = '0190a000-0000-7000-8000-000000000008' // One Above All of the same workspace
 
 const SELFIE = `checkin-${EMP}-6f1c1a52-8a0b-4b7e-9d43-2f0c8c1d7e11.jpg`
 const SICK_NOTE = `request-${EMP}-1b2f5c3e-4d6a-4e8f-9a0b-c1d2e3f4a5b6.pdf`
@@ -36,6 +38,8 @@ const MEMBERS: Member[] = [
   { userId: BOD, workspaceId: 'ws-1', role: 'BOD', approverId: null, joinedAt: new Date(1), workspace: ws('ws-1') },
   { userId: STRANGER, workspaceId: 'ws-1', role: 'STAFF', approverId: BOD, joinedAt: new Date(1), workspace: ws('ws-1') },
   { userId: VIEWALL, workspaceId: 'ws-1', role: 'STAFF', approverId: BOD, attendanceViewAll: true, joinedAt: new Date(1), workspace: ws('ws-1') },
+  { userId: BOD_OTHER_TREE, workspaceId: 'ws-1', role: 'BOD', approverId: null, joinedAt: new Date(1), workspace: ws('ws-1') },
+  { userId: OAA, workspaceId: 'ws-1', role: 'ONE_ABOVE_ALL', approverId: null, joinedAt: new Date(1), workspace: ws('ws-1') },
   { userId: OUTSIDER, workspaceId: 'ws-2', role: 'BOD', approverId: null, joinedAt: new Date(1), workspace: ws('ws-2') },
 ]
 const RECORDS = [{ userId: EMP, workspaceId: 'ws-1', checkInPhotoUrl: `/api/files/attendance/${SELFIE}`, checkOutPhotoUrl: null, correctionEvidenceUrl: null }]
@@ -148,6 +152,23 @@ describe('/api/files attendance uploads', () => {
       expect(d.status).toBe(200)
       expect(d.body).toBe('SICK-NOTE-BYTES')
     }
+  })
+
+  it('follows the request read rule for a request document: a BoD outside the approval tree is denied', async () => {
+    // The request list scopes a BoD to their own tree of the Bagan Approval (approvalScopeUserIds).
+    const d = await fetchAs(BOD_OTHER_TREE, `attendance/requests/${SICK_NOTE}`)
+    expect(d.status).toBe(404)
+    expect(d.body).not.toContain('SICK-NOTE-BYTES')
+    // Approvers in the tree, and One Above All, still get it.
+    for (const who of [MGR, BOD, OAA]) {
+      const ok = await fetchAs(who, `attendance/requests/${SICK_NOTE}`)
+      expect(ok.status).toBe(200)
+      expect(ok.body).toBe('SICK-NOTE-BYTES')
+    }
+    // A record's selfie keeps the record's rule (the whole workspace for a BoD).
+    const r = await fetchAs(BOD_OTHER_TREE, `attendance/${SELFIE}`)
+    expect(r.status).toBe(200)
+    expect(r.body).toBe('SELFIE-BYTES')
   })
 
   it('denies a file on disk that no record or request carries, even to its would-be owner', async () => {
