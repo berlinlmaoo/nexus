@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic"
 
 import { NextRequest, NextResponse } from "next/server"
 import { markSessionsEnded } from "@/lib/user-sessions"
+import { revokeNonPasswordCredentials } from "@/lib/credential-revocation"
 import bcrypt from "bcryptjs"
 import { OtpPurpose } from "@/generated/prisma"
 import prisma from "@/lib/prisma"
@@ -97,20 +98,17 @@ export async function POST(request: NextRequest) {
 
     const hashedPassword = await bcrypt.hash(validation.data.password, 12)
 
-    await prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: user.id },
-        // Ends every session issued with a sessionVersion (lib/session-version.ts): whoever had the
-        // old password is signed out everywhere. The person resetting is not signed in here anyway.
-        data: { password: hashedPassword, sessionVersion: { increment: 1 } },
-      })
-
-      await tx.emailOtpVerification.update({
+    const claimed = await prisma.$transaction(async (tx) => {
+      // Claim the code exactly once, here, against the row as it is now: still unused, unexpired,
+      // under the attempt limit, and the same code that was checked above. A second request with
+      // the same code, or one racing a password change that ended the code, claims nothing.
+      const claim = await tx.emailOtpVerification.updateMany({
         where: {
-          email_purpose: {
-            email,
-            purpose: OtpPurpose.PASSWORD_RESET,
-          },
+          id: pendingVerification.id,
+          consumedAt: null,
+          codeHash,
+          expiresAt: { gt: new Date() },
+          attempts: { lt: OTP_MAX_VERIFY_ATTEMPTS },
         },
         data: {
           consumedAt: new Date(),
@@ -119,7 +117,26 @@ export async function POST(request: NextRequest) {
           name: null,
         },
       })
+      if (claim.count !== 1) return false
+
+      await tx.user.update({
+        where: { id: user.id },
+        // Ends every session issued with a sessionVersion (lib/session-version.ts): whoever had the
+        // old password is signed out everywhere. The person resetting is not signed in here anyway.
+        data: { password: hashedPassword, sessionVersion: { increment: 1 } },
+      })
+      // The other credentials a session can mint without the password: MCP tokens (personal and
+      // OAuth, refresh tokens included), pending OAuth codes, and passkeys. A reset revokes them all,
+      // same list as offboarding (lib/offboarding.ts).
+      await revokeNonPasswordCredentials(tx, user.id)
+      return true
     })
+    if (!claimed) {
+      return NextResponse.json(
+        { error: "No active password reset session found. Request a new code to continue." },
+        { status: 404 }
+      )
+    }
     await markSessionsEnded(user.id)
 
     await logAudit({

@@ -1,5 +1,6 @@
 import { decode } from "next-auth/jwt"
 import prisma from "@/lib/prisma"
+import type { Prisma } from "@/generated/prisma/client"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { createLogger } from "@/lib/logger"
 import { clientIpFromHeaders } from "@/lib/client-ip"
@@ -57,6 +58,9 @@ export function requestOrigin(h: HeaderSource): { ipAddress: string | null; user
 }
 
 type TokenLike = Record<string, unknown>
+
+/** A transaction client, for revoking sessions in the same transaction as a password change. */
+type SessionDb = Pick<Prisma.TransactionClient, "user" | "userSession" | "revokedSession">
 
 /** The key a token is listed and revoked under: its `sid`, or `legacy:<userId>:<iat>` for a token minted before sids. */
 export function sessionKeyOf(token: TokenLike | null | undefined): string | null {
@@ -166,16 +170,21 @@ export async function sessionRejected(
  * Sign these sessions out: the rows are marked revoked (they leave the list) and each key goes into
  * RevokedSession, which the jwt callback also honours. Takes effect in this process at once.
  */
-export async function revokeSessionKeys(userId: string, keys: string[]): Promise<number> {
+export async function revokeSessionKeys(userId: string, keys: string[], tx?: SessionDb): Promise<number> {
   if (keys.length === 0) return 0
+  const db = tx ?? prisma
   const now = Date.now()
-  const rows = await prisma.userSession.findMany({ where: { userId, token: { in: keys } }, select: { token: true, expiresAt: true } })
+  const rows = await db.userSession.findMany({ where: { userId, token: { in: keys } }, select: { token: true, expiresAt: true } })
   const expiry = new Map(rows.map((r) => [r.token, r.expiresAt]))
-  const result = await prisma.userSession.updateMany({ where: { userId, token: { in: keys }, revoked: false }, data: { revoked: true } })
-  await prisma.revokedSession.createMany({
+  const result = await db.userSession.updateMany({ where: { userId, token: { in: keys }, revoked: false }, data: { revoked: true } })
+  await db.revokedSession.createMany({
     data: keys.map((sid) => ({ sid, userId, expiresAt: expiry.get(sid) ?? new Date(now + FALLBACK_LIFETIME_MS) })),
     skipDuplicates: true,
   })
+  // Inside a caller's transaction the rows may still roll back: the process cache is left alone here.
+  // The caller runs revokeSessionKeys again without a transaction after its commit, which is idempotent
+  // and updates the cache then.
+  if (tx) return result.count
   for (const k of keys) remember(k, { revoked: true, checkedAt: now, touchedAt: now })
   // Housekeeping: revocations past their token's expiry mean nothing.
   await prisma.revokedSession.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }).catch(() => null)
@@ -186,13 +195,14 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
  * Every session of this user except `keepKey`: rows revoked, and a cutoff so that a token which has not
  * shown up since (no row yet) is refused too.
  */
-export async function revokeOtherSessions(userId: string, keepKey: string | null): Promise<number> {
-  const rows = await prisma.userSession.findMany({
+export async function revokeOtherSessions(userId: string, keepKey: string | null, tx?: SessionDb): Promise<number> {
+  const db = tx ?? prisma
+  const rows = await db.userSession.findMany({
     where: { userId, revoked: false, ...(keepKey && { token: { not: keepKey } }) },
     select: { token: true },
   })
-  await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: new Date() } })
-  return revokeSessionKeys(userId, rows.map((r) => r.token))
+  await db.user.update({ where: { id: userId }, data: { sessionsCutoffAt: new Date() } })
+  return revokeSessionKeys(userId, rows.map((r) => r.token), tx)
 }
 
 /**

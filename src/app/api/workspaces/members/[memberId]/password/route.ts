@@ -7,6 +7,7 @@ import prisma from "@/lib/prisma"
 import { logAudit } from "@/lib/audit"
 import { canWriteGlobalAccount } from "@/lib/org"
 import { markSessionsEnded } from "@/lib/user-sessions"
+import { invalidatePasswordResetOtps, revokeNonPasswordCredentials } from "@/lib/credential-revocation"
 import { WORKSPACE_HIERARCHY } from "@/lib/rbac"
 import type { WorkspaceRole } from "@/generated/prisma/client"
 
@@ -58,9 +59,16 @@ export async function POST(
     const hashed = await bcrypt.hash(password, 12)
     // A BoD set this password, not the owner (resetting your own is refused above): every session the
     // owner has ends (lib/session-version.ts), as after a reset by email.
-    await prisma.user.update({
-      where: { id: targetMember.user.id },
-      data: { password: hashed, sessionVersion: { increment: 1 } },
+    // The credentials a session can create without the password (MCP tokens, OAuth codes, passkeys)
+    // and any outstanding reset code go in the same transaction (lib/credential-revocation.ts).
+    await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id: targetMember.user.id },
+        data: { password: hashed, sessionVersion: { increment: 1 } },
+        select: { email: true },
+      })
+      await revokeNonPasswordCredentials(tx, targetMember.user.id)
+      await invalidatePasswordResetOtps(tx, u.email)
     })
     await markSessionsEnded(targetMember.user.id)
     await markSessionsEnded(targetMember.user.id)

@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic"
 import { NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { logAudit } from "@/lib/audit"
+import { lockCredentialState } from "@/lib/credential-state"
 import { checkRateLimitByKey, rateLimitResponse, trustedClientIp } from "@/lib/rate-limit"
 import {
   hashToken,
@@ -108,24 +109,32 @@ export async function POST(request: NextRequest) {
     if (authCode.expiresAt.getTime() < Date.now()) return oauthError("invalid_grant", "Code expired")
     if (!verifyPkceS256(codeVerifier, authCode.codeChallenge)) return oauthError("invalid_grant", "PKCE verification failed")
 
-    // Atomically consume the code (single-use, race-safe).
-    const consumed = await prisma.oAuthAuthCode.updateMany({ where: { id: authCode.id, consumedAt: null }, data: { consumedAt: new Date() } })
-    if (consumed.count !== 1) return oauthError("invalid_grant", "Code already used")
-
     const t = issueTokens()
     const scopes = authCode.scopes.length ? authCode.scopes : MCP_SCOPES
-    await prisma.apiToken.create({
-      data: {
-        name: `${client.clientName} (OAuth)`,
-        tokenHash: t.access.tokenHash,
-        scopes,
-        expiresAt: t.accessExpiresAt,
-        refreshTokenHash: t.refresh.tokenHash,
-        refreshExpiresAt: t.refreshExpiresAt,
-        clientId: client.id,
-        userId: authCode.userId,
-      },
+    // Consume the code and write the token in one transaction that holds the User row
+    // (lib/credential-state.ts): a password reset or change deletes outstanding codes under the same
+    // lock, so a code read before it is no longer there to consume after it.
+    const issued = await prisma.$transaction(async (tx) => {
+      const state = await lockCredentialState(tx, authCode.userId)
+      if (!state || state.deactivatedAt) return false
+      // Atomically consume the code (single-use, race-safe).
+      const consumed = await tx.oAuthAuthCode.updateMany({ where: { id: authCode.id, consumedAt: null }, data: { consumedAt: new Date() } })
+      if (consumed.count !== 1) return false
+      await tx.apiToken.create({
+        data: {
+          name: `${client.clientName} (OAuth)`,
+          tokenHash: t.access.tokenHash,
+          scopes,
+          expiresAt: t.accessExpiresAt,
+          refreshTokenHash: t.refresh.tokenHash,
+          refreshExpiresAt: t.refreshExpiresAt,
+          clientId: client.id,
+          userId: authCode.userId,
+        },
+      })
+      return true
     })
+    if (!issued) return oauthError("invalid_grant", "Code already used or revoked")
     reapAuthCodes()
     return tokenResponse(t.access.token, t.refresh.token, scopes)
   }
@@ -161,17 +170,25 @@ export async function POST(request: NextRequest) {
     if (existing.user.deactivatedAt) return oauthError("invalid_grant", "Account deactivated")
 
     const t = issueTokens()
-    await prisma.apiToken.update({
-      where: { id: existing.id },
-      data: {
-        tokenHash: t.access.tokenHash,
-        expiresAt: t.accessExpiresAt,
-        refreshTokenHash: t.refresh.tokenHash,
-        prevRefreshTokenHash: presentedHash, // remember consumed token to detect replay
-        refreshExpiresAt: t.refreshExpiresAt,
-        lastUsedAt: new Date(),
-      },
+    // Rotate under the User row's lock, and only the row still holding the presented refresh hash: a
+    // password reset or change deletes the connection under the same lock (lib/credential-state.ts).
+    const rotated = await prisma.$transaction(async (tx) => {
+      const state = await lockCredentialState(tx, existing.userId)
+      if (!state || state.deactivatedAt) return false
+      const r = await tx.apiToken.updateMany({
+        where: { id: existing.id, refreshTokenHash: presentedHash },
+        data: {
+          tokenHash: t.access.tokenHash,
+          expiresAt: t.accessExpiresAt,
+          refreshTokenHash: t.refresh.tokenHash,
+          prevRefreshTokenHash: presentedHash, // remember consumed token to detect replay
+          refreshExpiresAt: t.refreshExpiresAt,
+          lastUsedAt: new Date(),
+        },
+      })
+      return r.count === 1
     })
+    if (!rotated) return oauthError("invalid_grant", "Unknown refresh token")
     return tokenResponse(t.access.token, t.refresh.token, existing.scopes.length ? existing.scopes : MCP_SCOPES)
   }
 

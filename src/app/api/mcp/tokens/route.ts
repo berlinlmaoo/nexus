@@ -7,6 +7,8 @@ import { auth } from "@/lib/auth"
 import { logAudit } from "@/lib/audit"
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit"
 import { generateApiToken } from "@/lib/mcp-token-auth"
+import { readSessionToken } from "@/lib/user-sessions"
+import { assertSessionStillValid, CredentialStateChanged, readCredentialState } from "@/lib/credential-state"
 import { grantedScopes, MCP_ALL_SCOPES } from "@/lib/mcp-oauth"
 
 const MAX_TOKENS_PER_USER = 10
@@ -51,6 +53,11 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  // The account's credential state as this session was authorized; re-checked under lock when the
+  // token is written, so a password reset or change in between refuses it (lib/credential-state.ts).
+  const sessionToken = await readSessionToken(request)
+  const credentialState = await readCredentialState(session.user.id)
+  const userId = session.user.id
 
   // Throttle minting: a few per minute per user is plenty for a human flow.
   const rl = checkRateLimit(request, session.user.id, { limit: 5, windowSeconds: 60 })
@@ -81,17 +88,26 @@ export async function POST(request: NextRequest) {
   const days = parsed.data.expiresInDays ?? DEFAULT_EXPIRES_DAYS
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
 
-  const created = await prisma.apiToken.create({
-    data: {
-      name: parsed.data.name?.trim() || "Claude MCP",
-      tokenHash,
-      // Tasks unless the person picked otherwise; a write scope brings its read scope (grantedScopes).
-      scopes: grantedScopes(parsed.data.scopes?.join(" ") ?? null),
-      expiresAt,
-      userId: session.user.id,
-    },
-    select: { id: true, name: true, scopes: true, expiresAt: true, createdAt: true },
-  })
+  let created
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      await assertSessionStillValid(tx, userId, credentialState, sessionToken)
+      return tx.apiToken.create({
+        data: {
+          name: parsed.data.name?.trim() || "Claude MCP",
+          tokenHash,
+          // Tasks unless the person picked otherwise; a write scope brings its read scope (grantedScopes).
+          scopes: grantedScopes(parsed.data.scopes?.join(" ") ?? null),
+          expiresAt,
+          userId,
+        },
+        select: { id: true, name: true, scopes: true, expiresAt: true, createdAt: true },
+      })
+    })
+  } catch (e) {
+    if (e instanceof CredentialStateChanged) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    throw e
+  }
 
   try {
     await logAudit({ action: "create", entityType: "api_token", entityId: created.id, entityName: created.name, userId: session.user.id, request, metadata: { via: "mcp", scopes: created.scopes } })

@@ -13,6 +13,7 @@ import { getUserOrgRole, isBodPlus } from "@/lib/feed"
 import { WORKSPACE_HIERARCHY } from "@/lib/rbac"
 import type { WorkspaceRole } from "@/generated/prisma/client"
 import { ORG_WORKSPACE_ID } from "@/lib/org"
+import { invalidatePasswordResetOtps, revokeNonPasswordCredentials } from "@/lib/credential-revocation"
 
 const SYSTEM_ROLES: SystemRole[] = ["ADMIN", "MEMBER"]
 
@@ -298,18 +299,31 @@ export async function PATCH(
       }
     }
 
-    const updated = await prisma.user.update({
-      where: { id: (await params).userId },
-      data,
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        avatar: true,
-        googleWorkspaceEmail: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+    const targetUserId = (await params).userId
+    // A new password also revokes the credentials a session can create without it (MCP tokens,
+    // OAuth codes, passkeys) and any reset code still outstanding, in the same transaction
+    // (lib/credential-revocation.ts).
+    const updated = await prisma.$transaction(async (tx) => {
+      const before = wantsPassword ? await tx.user.findUnique({ where: { id: targetUserId }, select: { email: true } }) : null
+      const u = await tx.user.update({
+        where: { id: targetUserId },
+        data,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          avatar: true,
+          googleWorkspaceEmail: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      })
+      if (wantsPassword) {
+        await revokeNonPasswordCredentials(tx, targetUserId)
+        await invalidatePasswordResetOtps(tx, u.email)
+        if (before && before.email !== u.email) await invalidatePasswordResetOtps(tx, before.email)
+      }
+      return u
     })
 
     await logAudit({
