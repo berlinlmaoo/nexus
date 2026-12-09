@@ -7,15 +7,15 @@ import type { AuditIdKind, AuditIdSets, AuditNames } from '@/lib/audit-describe'
  * Who may read the audit log, and which rows. Shared by GET /api/audit and GET /api/audit/[id] so the
  * two can never disagree: a row the list would not show is a 404 on the detail endpoint too.
  *
- * Caller must hold an admin-tier role. Memberships are resolved deterministically (the old findFirst
- * picked an arbitrary membership, so a STAFF-in-A / BOD-in-B user got an unpredictable verdict).
- * Every workspace where they're BOD/MANAGER/ONE_ABOVE_ALL is collected — visibility is then scoped to
- * actors in exactly those workspaces (no cross-tenant audit-log leak). The company workspace's
- * ONE_ABOVE_ALL sees everything.
+ * Caller must hold an admin-tier role IN THE COMPANY WORKSPACE (ORG_WORKSPACE_ID), as lib/admin-access.ts
+ * decides every other Control Room power. A role in any other workspace grants nothing here: every sign-up
+ * is ONE_ABOVE_ALL of their own workspace and can add existing accounts to it, and AuditLog rows carry no
+ * workspace, so scoping by "actors in my admin workspaces" would expose what those people did anywhere,
+ * company included. Rows are scoped to actors who are members of the company workspace. The company
+ * workspace's ONE_ABOVE_ALL sees everything.
  *
- * Restore (POST /api/audit/[id]/restore) is narrower: BoD and One Above All only (owner, 16 Oct 2026), for
- * the rows of the workspaces where they hold that role (everything for the company's One Above All).
- * `restoreScope` is null when the caller may restore nothing (a Manager).
+ * Restore (POST /api/audit/[id]/restore) is narrower: BoD and One Above All of the company workspace only
+ * (owner, 16 Oct 2026). `restoreScope` is null when the caller may restore nothing (a Manager).
  */
 export type AuditAccess =
   | { ok: false }
@@ -27,26 +27,22 @@ export async function resolveAuditAccess(userId: string): Promise<AuditAccess> {
     select: { workspaceId: true, role: true },
   })
 
-  // All-seeing = One Above All of the COMPANY workspace. Being ONE_ABOVE_ALL of any other workspace is
-  // what every sign-up gets for their personal workspace, so it only scopes.
-  const isAllSeeing = memberships.some((m) => m.workspaceId === ORG_WORKSPACE_ID && m.role === 'ONE_ABOVE_ALL')
-  const adminWorkspaceIds = memberships
-    .filter((m) => m.role === 'BOD' || m.role === 'MANAGER' || m.role === 'ONE_ABOVE_ALL')
-    .map((m) => m.workspaceId)
+  // Only the role in the COMPANY workspace counts; roles in any other workspace are ignored.
+  const orgRole = memberships.find((m) => m.workspaceId === ORG_WORKSPACE_ID)?.role ?? null
+  const isAllSeeing = orgRole === 'ONE_ABOVE_ALL'
+  const isOrgAuditAdmin = isAllSeeing || orgRole === 'BOD' || orgRole === 'MANAGER'
 
-  if (!isAllSeeing && adminWorkspaceIds.length === 0) return { ok: false }
+  if (!isOrgAuditAdmin) return { ok: false }
 
-  // Scope to actors inside the caller's admin workspaces unless they're an all-seeing super-admin.
-  const scope: Prisma.AuditLogWhereInput = isAllSeeing
-    ? {}
-    : { user: { workspaceMembers: { some: { workspaceId: { in: adminWorkspaceIds } } } } }
-  const restoreWorkspaceIds = memberships
-    .filter((m) => m.role === 'BOD' || m.role === 'ONE_ABOVE_ALL')
-    .map((m) => m.workspaceId)
+  // Scope to actors inside the company workspace unless they're the all-seeing One Above All.
+  const orgActorsScope: Prisma.AuditLogWhereInput = {
+    user: { workspaceMembers: { some: { workspaceId: ORG_WORKSPACE_ID } } },
+  }
+  const scope: Prisma.AuditLogWhereInput = isAllSeeing ? {} : orgActorsScope
   const restoreScope: Prisma.AuditLogWhereInput | null = isAllSeeing
     ? {}
-    : restoreWorkspaceIds.length
-      ? { user: { workspaceMembers: { some: { workspaceId: { in: restoreWorkspaceIds } } } } }
+    : orgRole === 'BOD'
+      ? orgActorsScope
       : null
   return { ok: true, allSeeing: isAllSeeing, scope, restoreScope }
 }

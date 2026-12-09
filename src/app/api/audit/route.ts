@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Authorize: admin-tier role, visibility scoped to actors in the caller's admin workspaces. The
+    // Authorize: admin-tier role in the company workspace, visibility scoped to its members' rows. The
     // rule lives in lib/audit-query so GET /api/audit/[id] applies exactly the same one.
     const access = await resolveAuditAccess(session.user.id)
     if (!access.ok) {
@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
     const limit = parseInt(searchParams.get('limit') || '50')
     const offset = parseInt(searchParams.get('offset') || '0')
 
-    // Scope to actors inside the caller's admin workspaces unless they're an all-seeing super-admin.
+    // Scope to actors inside the company workspace unless they're its all-seeing One Above All.
     const where: Prisma.AuditLogWhereInput = { ...access.scope }
 
     if (userId) where.userId = userId
