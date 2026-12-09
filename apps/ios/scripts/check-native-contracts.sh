@@ -5,6 +5,8 @@ IOS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NATIVE_CHECK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/nexus-native-checks.XXXXXX")"
 trap 'rm -rf "$NATIVE_CHECK_TMP"' EXIT
 cd "$IOS_ROOT"
+swiftc Sources/ResponseCache.swift Sources/AuditAccess.swift Tests/AuditAccess/Stub.swift Tests/AuditAccess/main.swift -o "$NATIVE_CHECK_TMP/audit-access"
+"$NATIVE_CHECK_TMP/audit-access"
 swiftc Sources/LegalModels.swift Tests/LegalModels/main.swift -o "$NATIVE_CHECK_TMP/legal"
 "$NATIVE_CHECK_TMP/legal"
 swiftc Sources/TaskEditSafety.swift Tests/TaskEditSafety/main.swift -o "$NATIVE_CHECK_TMP/tasks"

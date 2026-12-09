@@ -1602,7 +1602,7 @@ struct APIClient {
 
     /// Where the unfiltered first page of the audit log is kept for offline, shared with the screen
     /// that reads it back.
-    static let auditCacheKey = "audit-first-page"
+    static let auditCacheKey = AuditAccess.cacheKey
 
     /// GET /api/audit — one page, newest first. `action` is matched exactly by the route; `search`
     /// is its own case-insensitive match on entity name, entity type and action. `limit` is capped

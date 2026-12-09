@@ -20,14 +20,10 @@ struct AdminAuditSection: View {
     var openTab: (String) -> Void = { _ in }
     @Environment(AuthStore.self) private var auth
     @Environment(AppRouter.self) private var router
-    @State private var logs: [AuditLog] = []
-    @State private var total: Int?
+    /// The list, its total, the offline copy and the error or refusal: see `AuditPageState`.
+    @State private var shown = AuditPageState<AuditLog>()
     @State private var loading = true
     @State private var loadingMore = false
-    @State private var reachedEnd = false
-    @State private var error: String?
-    /// Set when the first page came off the disk rather than the server.
-    @State private var cachedFrom: Date?
     @State private var query = ""
     /// nil is "All". Values are the route's `action` param, which it matches exactly.
     @State private var action: String?
@@ -58,6 +54,20 @@ struct AdminAuditSection: View {
         ActionFilter(label: "Update", value: "update"), ActionFilter(label: "Delete", value: "delete"),
         ActionFilter(label: "Restore", value: "restore"), ActionFilter(label: "Login", value: "login"),
     ]
+
+    private var logs: [AuditLog] {
+        get { shown.logs }
+        nonmutating set { shown.logs = newValue }
+    }
+    private var total: Int? {
+        get { shown.total }
+        nonmutating set { shown.total = newValue }
+    }
+    private var reachedEnd: Bool {
+        get { shown.reachedEnd }
+        nonmutating set { shown.reachedEnd = newValue }
+    }
+    private var cachedFrom: Date? { shown.cachedFrom }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFiltering: Bool { action != nil || !trimmedQuery.isEmpty }
@@ -138,7 +148,10 @@ struct AdminAuditSection: View {
     @ViewBuilder private var content: some View {
         if loading && logs.isEmpty {
             ProgressView().tint(NX.violetText).frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let error, logs.isEmpty {
+        } else if shown.denied {
+            // The server refused this account (401/403): the app's no-access state, no retry.
+            LoadErrorView(error: APIError.http(403, nil))
+        } else if let error = shown.error, logs.isEmpty {
             ErrorState(message: error, icon: "scroll") { Task { await reload() } }
         } else if logs.isEmpty {
             if isFiltering {
@@ -219,7 +232,7 @@ struct AdminAuditSection: View {
     private func reload() async {
         generation += 1
         let gen = generation
-        loading = true; error = nil
+        loading = true; shown.error = nil
         newerWaiting = false
         // Only the unfiltered first page is kept on disk: it is the one somebody opens the tab to
         // see, and a filtered page from a week ago shown as "the answer" would be misleading.
@@ -228,21 +241,18 @@ struct AdminAuditSection: View {
             let page = try await APIClient.shared.auditLogs(limit: Self.pageSize, offset: 0, action: action,
                                                             search: trimmedQuery, cache: cacheable)
             guard gen == generation else { return }
-            logs = page.logs ?? []
-            total = page.total
-            reachedEnd = isLastPage(page, received: logs.count)
-            cachedFrom = nil
+            let rows = page.logs ?? []
+            shown.loaded(rows, total: page.total, reachedEnd: isLastPage(page, received: rows.count))
         } catch {
             guard gen == generation else { return }
-            if cacheable, let hit = ResponseCache.decoded(APIClient.auditCacheKey, as: AuditLogsResponse.self) {
-                logs = hit.value.logs ?? []
-                total = hit.value.total
-                cachedFrom = hit.savedAt
-                reachedEnd = true
-            } else {
-                logs = []
-                self.error = FailureText.text(error)
+            // A 401/403 empties the list and the copy on disk (`AuditPageState.reloadFailed`); only a
+            // failure where nobody answered falls back to that copy.
+            shown.reloadFailed(error, message: FailureText.text(error)) {
+                guard cacheable, let hit = ResponseCache.decoded(AuditAccess.cacheKey, as: AuditLogsResponse.self)
+                else { return nil }
+                return (hit.value.logs ?? [], hit.value.total, hit.savedAt)
             }
+            if shown.denied { opened = nil }
         }
         loading = false
     }
@@ -268,6 +278,9 @@ struct AdminAuditSection: View {
             // and hammer a server that just failed. Pull to refresh starts over.
             guard gen == generation else { return }
             reachedEnd = true
+            // Refused mid-scroll: nothing already loaded stays either.
+            shown.refreshFailed(error)
+            if shown.denied { opened = nil }
         }
     }
 
@@ -278,9 +291,10 @@ struct AdminAuditSection: View {
 
     /// The head of the log, re-read without a sound: no spinner, no error, no offline notice. A
     /// failed request leaves the list exactly as it was — the next tick or a pull to refresh tries
-    /// again. Rows already on screen are updated in place by id (a "Restorable" that became
-    /// "Restored"); newer rows go in on top only while the top is in view; the pages loaded below
-    /// the window stay as they are.
+    /// again — unless the server refused this account (401/403): then the list and the copy on disk
+    /// are dropped and the no-access state shows. Rows already on screen are updated in place by id
+    /// (a "Restorable" that became "Restored"); newer rows go in on top only while the top is in
+    /// view; the pages loaded below the window stay as they are.
     private func silentRefresh() async {
         // A reload is already fetching (a new filter, a pull to refresh): it brings the same answer.
         guard !loading, !refreshing else { return }
@@ -293,19 +307,18 @@ struct AdminAuditSection: View {
             page = try await APIClient.shared.auditLogs(limit: window, offset: 0, action: action,
                                                         search: trimmedQuery, cache: !isFiltering)
         } catch {
+            guard gen == generation else { return }
+            shown.refreshFailed(error)
+            if shown.denied { opened = nil; newerWaiting = false }
             return
         }
         guard gen == generation else { return }
         let fresh = page.logs ?? []
 
-        // What was on screen came off the disk, or the first load failed and nothing is: the
-        // server's answer simply takes its place.
-        if cachedFrom != nil || logs.isEmpty {
-            logs = fresh
-            total = page.total
-            reachedEnd = isLastPage(page, received: logs.count)
-            cachedFrom = nil
-            error = nil
+        // What was on screen came off the disk, the first load failed and nothing is, or access was
+        // refused and has since come back: the server's answer simply takes its place.
+        if cachedFrom != nil || logs.isEmpty || shown.denied {
+            shown.loaded(fresh, total: page.total, reachedEnd: isLastPage(page, received: fresh.count))
             newerWaiting = false
             return
         }
