@@ -1,6 +1,9 @@
 import prisma from "@/lib/prisma"
 import { WORKSPACE_HIERARCHY } from "@/lib/rbac"
-import type { WorkspaceRole } from "@/generated/prisma/client"
+import type { AttendanceRole, WorkspaceRole } from "@/generated/prisma/client"
+import { logAudit } from "@/lib/audit"
+import { notifyWorkspaceInvitation } from "@/lib/notification-service"
+import { sendEmail, workspaceInvitationEmail } from "@/lib/email"
 
 // Workspace invitations need the invitee's consent (security fix, owner 9 Dec 2026).
 //
@@ -73,6 +76,62 @@ export async function absorbPersonalWorkspaces(userId: string, keepWorkspaceId: 
     }
   }
   return { absorbed, kept }
+}
+
+/**
+ * Create or refresh the pending invitation of an EXISTING account, then tell the invitee (in-app + push + email).
+ * Never creates a WorkspaceMember: only the invitee's accept does. Used by POST /api/workspaces/members and by
+ * POST /api/teams add-member, the two places that could pull an existing account into a workspace. The caller has
+ * already checked that the inviter may invite with this role, and the rate limit.
+ */
+export async function inviteExistingAccount(opts: {
+  workspace: { id: string; name: string }
+  invitee: { id: string; name: string; email: string }
+  inviterId: string
+  role: WorkspaceRole
+  attendanceRole?: AttendanceRole
+  absorbPersonalWorkspace?: boolean
+  request?: Request
+  /** Where it came from, for the audit row. */
+  via: string
+}) {
+  const fields = {
+    role: opts.role,
+    attendanceRole: opts.attendanceRole ?? "NONE",
+    inviterId: opts.inviterId,
+    absorbPersonalWorkspace: opts.absorbPersonalWorkspace === true,
+    status: "PENDING" as const,
+    expiresAt: invitationExpiresAt(),
+    respondedAt: null,
+  }
+  const invitation = await prisma.workspaceInvitation.upsert({
+    where: { workspaceId_inviteeId: { workspaceId: opts.workspace.id, inviteeId: opts.invitee.id } },
+    create: { ...fields, workspaceId: opts.workspace.id, inviteeId: opts.invitee.id },
+    update: fields,
+  })
+
+  logAudit({ action: "create", entityType: "workspace_invitation", entityId: invitation.id, entityName: opts.invitee.email, userId: opts.inviterId, request: opts.request, metadata: { via: opts.via, role: opts.role, attendanceRole: fields.attendanceRole, workspaceId: opts.workspace.id, inviteeId: opts.invitee.id, expiresAt: invitation.expiresAt.toISOString() } })
+
+  const inviter = await prisma.user.findUnique({ where: { id: opts.inviterId }, select: { name: true, email: true } })
+  const inviterName = inviter?.name?.trim() || inviter?.email || "Someone"
+  const workspaceName = opts.workspace.name || "a workspace"
+
+  try {
+    await notifyWorkspaceInvitation({ userId: opts.invitee.id, invitationId: invitation.id, workspaceName, invitedByName: inviterName, actorId: opts.inviterId })
+  } catch (e) {
+    console.error("[invitations] notification failed", e)
+  }
+
+  let emailSent = false
+  try {
+    const payload = workspaceInvitationEmail({ recipientName: opts.invitee.name, inviterName, workspaceName })
+    emailSent = await sendEmail({ ...payload, to: opts.invitee.email })
+    if (!emailSent) console.error("[invitations] email NOT sent to", opts.invitee.email)
+  } catch (e) {
+    console.error("[invitations] email failed", e)
+  }
+
+  return { invitation, emailSent }
 }
 
 /** What the invitee sees of their own invitation. */

@@ -31,6 +31,8 @@ const db = vi.hoisted(() => ({
   workspaces: [] as Workspace[],
   invitations: [] as Invitation[],
   notified: [] as Array<{ userId: string; invitationId: string }>,
+  teams: [] as Array<{ id: string; name: string; workspaceId: string }>,
+  teamMembers: [] as Array<{ teamId: string; userId: string }>,
   emails: [] as Array<{ to: string; subject: string }>,
 }))
 
@@ -41,6 +43,8 @@ vi.mock("@/lib/pipeline-access", () => ({ pipelineFlags: async () => ({ canAcces
 vi.mock("@/lib/legal/access", () => ({ hasLegalAccess: async () => false }))
 vi.mock("@/lib/personal-visibility", () => ({ personalScope: async () => ({ all: true, canSee: () => true }) }))
 vi.mock("@/lib/org", () => ({ orgRoleOf: async () => null, canWriteGlobalAccount: async () => false }))
+vi.mock("@/lib/team-sync", () => ({ syncTeamMemberAccess: async () => {}, syncTeamProjectAccess: async () => {}, revokeTeamProjectAccess: async () => {}, revokeTeamMemberAccess: async () => {} }))
+vi.mock("@/lib/workspace-defaults", () => ({ getPrimaryWorkspaceDefaults: async () => ({}) }))
 vi.mock("bcryptjs", () => ({ default: { hash: async () => "hashed" } }))
 vi.mock("@/lib/notification-service", () => ({
   notifyWorkspaceInvitation: async (d: { userId: string; invitationId: string }) => { db.notified.push({ userId: d.userId, invitationId: d.invitationId }) },
@@ -57,7 +61,9 @@ vi.mock("@/lib/prisma", () => {
   const byJoined = (a: Member, b: Member) => a.joinedAt.getTime() - b.joinedAt.getTime()
   type W = Record<string, unknown>
   const memberMatch = (m: Member, where: W) => {
-    if (where.userId && m.userId !== where.userId) return false
+    const uid = where.userId as string | { in: string[] } | undefined
+    if (typeof uid === "string" && m.userId !== uid) return false
+    if (uid && typeof uid === "object" && !uid.in.includes(m.userId)) return false
     if (typeof where.workspaceId === "string" && m.workspaceId !== where.workspaceId) return false
     const not = (where.workspaceId as { not?: string } | undefined)?.not
     if (not && m.workspaceId === not) return false
@@ -86,7 +92,8 @@ vi.mock("@/lib/prisma", () => {
       findFirst: async ({ where }: { where: { email: { equals: string } } }) =>
         db.users.find((u) => u.email.toLowerCase() === where.email.equals.toLowerCase()) ?? null,
       findUnique: async ({ where }: { where: { id: string } }) => db.users.find((u) => u.id === where.id) ?? null,
-      findMany: async () => [],
+      findMany: async ({ where }: { where?: { id?: { in: string[] } } } = {}) =>
+        where?.id ? db.users.filter((u) => where.id!.in.includes(u.id)) : [],
       create: async ({ data }: { data: { email: string; name: string } }) => {
         const u: User = { id: id("u"), name: data.name, email: data.email, avatar: null, phoneNumber: null, googleWorkspaceEmail: null }
         db.users.push(u)
@@ -132,6 +139,33 @@ vi.mock("@/lib/prisma", () => {
         db.members = db.members.filter((m) => m.id !== where.id)
         return { id: where.id }
       },
+      createMany: async ({ data }: { data: Array<{ userId: string; workspaceId: string; role: string }> }) => {
+        let count = 0
+        for (const d of data) {
+          if (db.members.some((x) => x.userId === d.userId && x.workspaceId === d.workspaceId)) continue
+          db.members.push({
+            id: id("m"), userId: d.userId, workspaceId: d.workspaceId, role: d.role, attendanceRole: "NONE", joinedAt: new Date(Date.now() + db.seq),
+            attendanceViewAll: false, attendanceShiftStartTime: null, attendanceShiftEndTime: null, attendanceShiftByDay: null,
+            flexiTimeEnabled: false, noGeofenceMode: false, restDays: [], approverId: null,
+          })
+          count++
+        }
+        return { count }
+      },
+    },
+    team: {
+      findUnique: async ({ where }: { where: { id: string } }) => {
+        const t = db.teams.find((x) => x.id === where.id)
+        if (!t) return null
+        const w = ws(t.workspaceId)
+        return { ...t, attendanceShiftOverrideEnabled: false, attendanceShiftStartTime: null, attendanceShiftEndTime: null, workspace: { slug: w.id, name: w.name } }
+      },
+    },
+    teamMember: {
+      createMany: async ({ data }: { data: Array<{ teamId: string; userId: string }> }) => {
+        for (const d of data) if (!db.teamMembers.some((x) => x.teamId === d.teamId && x.userId === d.userId)) db.teamMembers.push({ teamId: d.teamId, userId: d.userId })
+        return { count: data.length }
+      },
     },
     workspaceInvitation: {
       upsert: async ({ where, create, update }: { where: { workspaceId_inviteeId: { workspaceId: string; inviteeId: string } }; create: Partial<Invitation>; update: Partial<Invitation> }) => {
@@ -164,6 +198,7 @@ import { POST as accept } from "@/app/api/workspaces/invitations/[invitationId]/
 import { POST as decline } from "@/app/api/workspaces/invitations/[invitationId]/decline/route"
 import { GET as workspaceInvitations } from "@/app/api/workspaces/members/invitations/route"
 import { DELETE as cancel } from "@/app/api/workspaces/members/invitations/[invitationId]/route"
+import { POST as teamsPost } from "@/app/api/teams/route"
 
 const json = (method: string, url: string, body?: unknown) =>
   new NextRequest(`http://localhost${url}`, { method, ...(body !== undefined ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) })
@@ -193,6 +228,8 @@ beforeEach(() => {
   db.invitations = []
   db.notified = []
   db.emails = []
+  db.teams = []
+  db.teamMembers = []
   // The attacker: a self-signup, One Above All of their own (fresh) workspace.
   addUser("attacker", "+6281111111111"); addWorkspace("ws-attacker", "Attacker's workspace"); addMember("attacker", "ws-attacker", "ONE_ABOVE_ALL")
   // The victim: another self-signup with an empty personal workspace and a personal phone number.
@@ -384,5 +421,63 @@ describe("the inviting side", () => {
     expect(inv.status).toBe("CANCELLED")
     as("victim")
     expect((await accept(json("POST", "/x", {}), params(inv.id))).status).toBe(409)
+  })
+})
+
+describe("POST /api/teams add-member: the same hole, through a team", () => {
+  beforeEach(() => {
+    db.teams.push({ id: "team-a", name: "Crew", workspaceId: "ws-attacker" })
+    addUser("manager"); addMember("manager", "ws-attacker", "MANAGER", new Date("2026-01-03T00:00:00Z"))
+  })
+  const addToTeam = (body: Record<string, unknown>) => teamsPost(json("POST", "/api/teams", { action: "add-member", teamId: "team-a", ...body }))
+
+  it("an existing account outside the workspace is invited, not made a WorkspaceMember or team member", async () => {
+    as("attacker")
+    const res = await addToTeam({ userId: "victim" })
+    const body = await res.json()
+    expect(res.status).toBe(201)
+    expect(body.added).toBe(0)
+    expect(body.invited.map((u: { id: string }) => u.id)).toEqual(["victim"])
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+    expect(db.teamMembers.some((m) => m.userId === "victim")).toBe(false)
+    expect(db.invitations).toHaveLength(1)
+    expect(db.invitations[0]).toMatchObject({ workspaceId: "ws-attacker", inviteeId: "victim", role: "STAFF", status: "PENDING" })
+    expect(db.notified.map((n) => n.userId)).toEqual(["victim"])
+  })
+
+  it("the same by email", async () => {
+    as("attacker")
+    const res = await addToTeam({ email: "VICTIM@example.test" })
+    expect(res.status).toBe(201)
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+    expect(db.invitations.map((i) => i.inviteeId)).toEqual(["victim"])
+  })
+
+  it("a Manager (below the invite tier) is refused for a non-member and nothing is written", async () => {
+    as("manager")
+    const res = await addToTeam({ userIds: ["victim", "staff"] })
+    expect(res.status).toBe(403)
+    expect(db.members.some((m) => m.userId === "victim" && m.workspaceId === "ws-attacker")).toBe(false)
+    expect(db.teamMembers).toHaveLength(0)
+    expect(db.invitations).toHaveLength(0)
+  })
+
+  it("someone already in the workspace is added to the team as before", async () => {
+    as("manager")
+    const res = await addToTeam({ userId: "staff" })
+    const body = await res.json()
+    expect(res.status).toBe(201)
+    expect(body.added).toBe(1)
+    expect(db.teamMembers).toEqual([{ teamId: "team-a", userId: "staff" }])
+    expect(db.invitations).toHaveLength(0)
+  })
+
+  it("a brand-new address still joins workspace and team directly (unchanged)", async () => {
+    as("manager")
+    const res = await addToTeam({ email: "fresh@example.test" })
+    expect(res.status).toBe(201)
+    const created = db.users.find((u) => u.email === "fresh@example.test")!
+    expect(db.members.some((m) => m.userId === created.id && m.workspaceId === "ws-attacker")).toBe(true)
+    expect(db.teamMembers.some((m) => m.userId === created.id)).toBe(true)
   })
 })

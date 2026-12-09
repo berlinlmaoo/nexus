@@ -10,6 +10,8 @@ import { logAudit } from '@/lib/audit'
 import { getPrimaryWorkspaceDefaults } from '@/lib/workspace-defaults'
 import { isPrimaryTeamName, isPrimaryWorkspace } from '@/lib/primary-team'
 import { canonicalEmail } from '@/lib/email-auth'
+import { checkRateLimitByKey, rateLimitResponse } from '@/lib/rate-limit'
+import { INVITE_RATE_LIMIT, inviteExistingAccount, workspaceTier } from '@/lib/workspace-invitations'
 
 async function getTeamContext(teamId: string, actorId: string) {
   const team = await prisma.team.findUnique({
@@ -305,7 +307,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'teamId and at least one userId or email are required' }, { status: 400 })
       }
 
-      const { team, canManage } = await getTeamContext(teamId, user.id)
+      const { team, canManage, workspaceMembership } = await getTeamContext(teamId, user.id)
       if (!team || !canManage) {
         console.warn('Teams POST add-member forbidden', { teamId, memberIds: requestedUserIds, actorId: user.id })
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -321,50 +323,97 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'One or more users were not found' }, { status: 404 })
       }
 
-      const usersByEmail = []
+      // Which of them are already in this workspace. An existing account that is NOT is only invited (security fix,
+      // owner 9 Dec 2026): it used to be made a WorkspaceMember here with no consent, the same hole as
+      // POST /api/workspaces/members. It joins the workspace by accepting; a manager adds it to the team after that.
+      const existingByEmail: Array<{ id: string; name: string; email: string; avatar: string | null }> = []
+      const missingEmails: string[] = []
       for (const requestedEmail of requestedEmails) {
-        let targetUser = await prisma.user.findFirst({
+        const found = await prisma.user.findFirst({
           where: { email: { equals: requestedEmail, mode: 'insensitive' } },
           select: { id: true, name: true, email: true, avatar: true },
         })
+        if (found) existingByEmail.push(found)
+        else missingEmails.push(requestedEmail)
+      }
+      const existingUsers = Array.from(
+        new Map([...usersById, ...existingByEmail].map((targetUser) => [targetUser.id, targetUser])).values()
+      )
+      const memberRows = existingUsers.length > 0 ? await prisma.workspaceMember.findMany({
+        where: { workspaceId: team.workspaceId, userId: { in: existingUsers.map((u) => u.id) } },
+        select: { userId: true },
+      }) : []
+      const inWorkspace = new Set(memberRows.map((m) => m.userId))
+      const toInvite = existingUsers.filter((u) => !inWorkspace.has(u.id))
+      const alreadyMembers = existingUsers.filter((u) => inWorkspace.has(u.id))
 
-        if (!targetUser) {
-          const temporaryPassword = await bcrypt.hash(Math.random().toString(36).slice(2) + 'Aa1!', 12)
-          targetUser = await prisma.user.create({
-            data: {
-              email: requestedEmail,
-              name: requestedEmail.split('@')[0],
-              password: temporaryPassword,
-            },
-            select: { id: true, name: true, email: true, avatar: true },
-          })
+      // Inviting someone into the workspace is the POST /api/workspaces/members rule: One Above All / BoD only, and
+      // rate-limited per inviter. Checked before anything is written, so a refused request changes nothing.
+      // Creating a brand-new address keeps its old rule (any team manager), as that flow is unchanged.
+      if (toInvite.length > 0) {
+        if (workspaceTier(workspaceMembership?.role) < 3) {
+          return NextResponse.json({
+            error: 'Only One Above All / BoD can invite people who are not in this workspace yet. They must accept before they can join a team.',
+            code: 'NOT_WORKSPACE_MEMBER',
+            userIds: toInvite.map((u) => u.id),
+          }, { status: 403 })
         }
-
-        usersByEmail.push(targetUser)
+        for (let i = 0; i < toInvite.length; i++) {
+          const rl = checkRateLimitByKey('workspace-invite', user.id, INVITE_RATE_LIMIT)
+          if (!rl.allowed) return rateLimitResponse(rl.resetAt)
+        }
       }
 
-      const targetUsers = Array.from(
-        new Map([...usersById, ...usersByEmail].map((targetUser) => [targetUser.id, targetUser])).values()
-      )
+      const invited: Array<{ id: string; name: string; email: string; avatar: string | null; invitationId: string; expiresAt: Date }> = []
+      for (const u of toInvite) {
+        const { invitation } = await inviteExistingAccount({
+          workspace: { id: team.workspaceId, name: team.workspace.name },
+          invitee: u,
+          inviterId: user.id,
+          role: 'STAFF',
+          request: req,
+          via: 'teams-add-member',
+        })
+        invited.push({ ...u, invitationId: invitation.id, expiresAt: invitation.expiresAt })
+      }
+
+      // Brand-new addresses: a placeholder account nobody owned a moment ago joins directly, as before.
+      const createdUsers: Array<{ id: string; name: string; email: string; avatar: string | null }> = []
+      for (const requestedEmail of missingEmails) {
+        const temporaryPassword = await bcrypt.hash(Math.random().toString(36).slice(2) + 'Aa1!', 12)
+        createdUsers.push(await prisma.user.create({
+          data: {
+            email: requestedEmail,
+            name: requestedEmail.split('@')[0],
+            password: temporaryPassword,
+          },
+          select: { id: true, name: true, email: true, avatar: true },
+        }))
+      }
+      if (createdUsers.length > 0) {
+        await prisma.workspaceMember.createMany({
+          data: createdUsers.map((u) => ({
+            userId: u.id,
+            workspaceId: team.workspaceId,
+            role: 'STAFF' as const,
+          })),
+          skipDuplicates: true,
+        })
+      }
+
+      const targetUsers = [...alreadyMembers, ...createdUsers]
       const targetUserIds = targetUsers.map((targetUser) => targetUser.id)
 
-      await prisma.workspaceMember.createMany({
-        data: targetUserIds.map((memberId) => ({
-          userId: memberId,
-          workspaceId: team.workspaceId,
-          role: 'STAFF',
-        })),
-        skipDuplicates: true,
-      })
-
-      await prisma.teamMember.createMany({
-        data: targetUserIds.map((memberId) => ({
-          teamId,
-          userId: memberId,
-          isAttendancePrimary: false,
-        })),
-        skipDuplicates: true,
-      })
+      if (targetUserIds.length > 0) {
+        await prisma.teamMember.createMany({
+          data: targetUserIds.map((memberId) => ({
+            teamId,
+            userId: memberId,
+            isAttendancePrimary: false,
+          })),
+          skipDuplicates: true,
+        })
+      }
 
       for (const memberId of targetUserIds) {
         await syncTeamMemberAccess(teamId, memberId)
@@ -379,9 +428,12 @@ export async function POST(req: NextRequest) {
         })
       }
 
+      // `added`/`members` keep their meaning (now in the team); `invited` lists people who got a workspace
+      // invitation instead and are NOT in the team until they accept and are added again.
       return NextResponse.json({
         added: targetUsers.length,
         members: targetUsers,
+        invited,
       }, { status: 201 })
     }
 

@@ -13,10 +13,9 @@ import { WORKSPACE_HIERARCHY } from '@/lib/rbac'
 import { isLikelyPhoneNumber, normalizeIndonesianPhoneNumber } from '@/lib/phone-number'
 import { Prisma } from '@/generated/prisma/client'
 import { canonicalEmail } from '@/lib/email-auth'
-import { sendEmail, workspaceInvitationEmail, workspaceInviteNewUserEmail } from '@/lib/email'
-import { notifyWorkspaceInvitation } from '@/lib/notification-service'
+import { sendEmail, workspaceInviteNewUserEmail } from '@/lib/email'
 import { checkRateLimitByKey, rateLimitResponse } from '@/lib/rate-limit'
-import { INVITE_RATE_LIMIT, invitationExpiresAt } from '@/lib/workspace-invitations'
+import { INVITE_RATE_LIMIT, inviteExistingAccount } from '@/lib/workspace-invitations'
 import type { WorkspaceRole } from '@/generated/prisma/client'
 import { syncUserRoomsSafe } from '@/lib/chat-membership'
 import { pipelineFlags } from '@/lib/pipeline-access'
@@ -291,8 +290,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'User is already a workspace member' }, { status: 409 })
     }
 
-    const inviter = await prisma.user.findUnique({ where: { id: session.user.id }, select: { name: true, email: true } })
-    const inviterName = inviter?.name?.trim() || inviter?.email || 'Someone'
     const workspaceName = currentMember.workspace?.name || 'a workspace'
 
     if (!accountCreated) {
@@ -301,37 +298,16 @@ export async function POST(req: NextRequest) {
       // number in GET members, no shared-workspace DM, no workspace absorption. absorbPersonalWorkspace is kept
       // only as a suggestion the invitee may take when accepting. One row per (workspace, invitee): re-inviting
       // refreshes the role, the inviter and the expiry.
-      const fields = {
+      const { invitation, emailSent } = await inviteExistingAccount({
+        workspace: { id: currentMember.workspaceId, name: workspaceName },
+        invitee: user,
+        inviterId: session.user.id,
         role: effectiveRole,
         attendanceRole,
-        inviterId: session.user.id,
         absorbPersonalWorkspace: absorbPersonalWorkspace === true,
-        status: 'PENDING' as const,
-        expiresAt: invitationExpiresAt(),
-        respondedAt: null,
-      }
-      const invitation = await prisma.workspaceInvitation.upsert({
-        where: { workspaceId_inviteeId: { workspaceId: currentMember.workspaceId, inviteeId: user.id } },
-        create: { ...fields, workspaceId: currentMember.workspaceId, inviteeId: user.id },
-        update: fields,
+        request: req,
+        via: 'workspace-members',
       })
-
-      logAudit({ action: "create", entityType: "workspace_invitation", entityId: invitation.id, entityName: inviteEmail, userId: session.user.id, request: req, metadata: { role, attendanceRole, workspaceId: currentMember.workspaceId, inviteeId: user.id, expiresAt: invitation.expiresAt.toISOString() } })
-
-      try {
-        await notifyWorkspaceInvitation({ userId: user.id, invitationId: invitation.id, workspaceName, invitedByName: inviterName, actorId: session.user.id })
-      } catch (e) {
-        console.error('[members] invitation notification failed', e)
-      }
-
-      let emailSent = false
-      try {
-        const payload = workspaceInvitationEmail({ recipientName: user.name, inviterName, workspaceName })
-        emailSent = await sendEmail({ ...payload, to: user.email })
-        if (!emailSent) console.error('[members] invitation email NOT sent to', user.email)
-      } catch (e) {
-        console.error('[members] invitation email failed', e)
-      }
 
       // Same status and keys as before so released apps keep decoding it; `member` is null because nobody joined.
       return NextResponse.json({
@@ -378,6 +354,8 @@ export async function POST(req: NextRequest) {
     // `emailSent` and tell the admin to pass the link on themselves.
     let emailSent = false
     try {
+      const inviter = await prisma.user.findUnique({ where: { id: session.user.id }, select: { name: true, email: true } })
+      const inviterName = inviter?.name?.trim() || inviter?.email || 'Someone'
       const recipientEmail = newMember.user.email
       const payload = workspaceInviteNewUserEmail({ recipientName: newMember.user.name, recipientEmail, inviterName, workspaceName })
       emailSent = await sendEmail({ ...payload, to: recipientEmail })
