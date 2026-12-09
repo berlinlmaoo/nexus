@@ -7,7 +7,7 @@ import bcrypt from 'bcryptjs'
 import { logAudit } from '@/lib/audit'
 import { isWebClientTag } from '@/lib/session-version'
 import { reissueSessionCookie } from '@/lib/session-issue'
-import { markSessionsEnded, readSessionToken, revokeOtherSessions, revokeSessionKeys, sessionKeyOf } from '@/lib/user-sessions'
+import { readSessionToken, revokeOtherSessions, revokeSessionKeys, sessionKeyOf } from '@/lib/user-sessions'
 import { invalidatePasswordResetOtps, revokeNonPasswordCredentials } from '@/lib/credential-revocation'
 
 export async function POST(req: NextRequest) {
@@ -60,7 +60,9 @@ export async function POST(req: NextRequest) {
     // stop working. All in the transaction that holds the User row, so a credential being issued at
     // the same moment is either revoked here or refused (lib/credential-state.ts).
     const userId = session.user.id
-    let otherSessionKeys: string[] = []
+    // The sessions this change ends: exactly those live when it commits, captured here, so the work
+    // done after the commit never reaches a session signed in after it.
+    let endedSessionKeys: string[] = []
     const updated = await prisma.$transaction(async (tx) => {
       // Written only over the hash the current password was checked against: a reset or another
       // change that finished in between is not overwritten.
@@ -71,29 +73,24 @@ export async function POST(req: NextRequest) {
       if (written.count !== 1) return null
       await revokeNonPasswordCredentials(tx, userId)
       await invalidatePasswordResetOtps(tx, user.email)
-      if (ownSessionKey) {
-        otherSessionKeys = (await tx.userSession.findMany({ where: { userId, revoked: false, token: { not: ownSessionKey } }, select: { token: true } })).map((r) => r.token)
-        await revokeOtherSessions(userId, ownSessionKey, tx)
-      }
+      endedSessionKeys = (await tx.userSession.findMany({ where: { userId, revoked: false, ...(ownSessionKey && { token: { not: ownSessionKey } }) }, select: { token: true } })).map((r) => r.token)
+      if (ownSessionKey) await revokeOtherSessions(userId, ownSessionKey, tx)
       return tx.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true, avatar: true, sessionVersion: true } })
     })
     if (!updated) {
       return NextResponse.json({ error: 'Your password was changed in the meantime. Sign in again with the new one.' }, { status: 409 })
     }
-    if (ownSessionKey) {
-      // Committed: now tell this process's session cache (and live sockets) that the others ended.
-      // Both calls only repeat what the transaction wrote, so they are safe to run again.
-      await revokeSessionKeys(userId, otherSessionKeys).catch((e) => console.error('password change: session cache update failed', e))
-      await markSessionsEnded(userId, ownSessionKey)
-    }
+    // Committed: mark exactly the captured sessions ended, in the ledger, this process's session cache
+    // and (with the socket revocation) their live sockets. From the app this repeats what the
+    // transaction wrote; from the web the version bump already refuses their tokens.
+    await revokeSessionKeys(userId, endedSessionKeys).catch((e) => console.error('password change: ending sessions failed', e))
 
     logAudit({ action: "update", entityType: "user_password", entityId: session.user.id, userId: session.user.id, request: req, metadata: { otherSessionsEnded: true } })
 
     const res = NextResponse.json({ success: true, message: 'Password updated successfully' })
     if (fromWeb) {
       try {
-        const keep = await reissueSessionCookie(res, updated, updated.sessionVersion, req.headers)
-        await markSessionsEnded(updated.id, keep)
+        await reissueSessionCookie(res, updated, updated.sessionVersion, req.headers)
       } catch (error) {
         // The password IS changed; at worst this browser signs in again with it.
         console.error('password change: session re-issue failed', error)

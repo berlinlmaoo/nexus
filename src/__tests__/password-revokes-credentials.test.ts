@@ -201,7 +201,6 @@ vi.mock('@/lib/auth', () => ({ auth: authMock }))
 vi.mock('@/lib/audit', () => ({ logAudit: vi.fn(async () => {}) }))
 vi.mock('@/lib/user-sessions', async (orig) => ({
   ...(await orig<typeof import('@/lib/user-sessions')>()),
-  markSessionsEnded: vi.fn(async () => {}),
   readSessionToken: vi.fn(async () => current.session),
 }))
 vi.mock('@/lib/session-issue', async (orig) => ({ ...(await orig<typeof import('@/lib/session-issue')>()), reissueSessionCookie: vi.fn(async () => 'kept-session') }))
@@ -546,5 +545,38 @@ describe('password change: re-review', () => {
     expect(await sessionRejected(other, 'victim', null)).toBe(true)
     db.sessions.push(...rows)
     db.revokedSessions.push(...revoked)
+  })
+})
+
+describe('password change: sessions signed in after the commit', () => {
+  const change = (headers: Record<string, string> = {}) =>
+    changePassword(req('/api/user/password', { currentPassword: 'old-password', newPassword: 'new-password-1' }, headers))
+  // A sign-in recorded right after the password change commits, before the route has finished.
+  const signInRightAfterCommit = (sid: string, sessionVersion: () => number) => {
+    hooks.afterNextTx = async () => {
+      db.sessions.push({ token: sid, userId: 'victim', revoked: false, expiresAt: new Date(Date.now() + 86_400_000) })
+      lateToken.sessionVersion = sessionVersion()
+    }
+    const lateToken: Record<string, unknown> = { sid, id: 'victim', iat: Math.floor(Date.now() / 1000) + 1 }
+    return lateToken
+  }
+
+  it('from the app: a session created after the commit stays valid', async () => {
+    signInAs('sid-owner-phone')
+    const late = signInRightAfterCommit('sid-late-app', () => db.user.sessionVersion)
+    expect((await change()).status).toBe(200)
+    expect(db.sessions.find((s) => s.token === 'sid-attacker')?.revoked).toBe(true)
+    expect(db.sessions.find((s) => s.token === 'sid-late-app')?.revoked).toBe(false)
+    expect(db.revokedSessions.map((r) => r.sid)).not.toContain('sid-late-app')
+    expect(await sessionRejected(late, 'victim', db.user.sessionsCutoffAt)).toBe(false)
+  })
+
+  it('from the web: a session created after the commit stays valid', async () => {
+    signInAs('sid-owner')
+    const late = signInRightAfterCommit('sid-late-web', () => db.user.sessionVersion)
+    expect((await change(WEB)).status).toBe(200)
+    expect(db.sessions.find((s) => s.token === 'sid-attacker')?.revoked).toBe(true)
+    expect(db.sessions.find((s) => s.token === 'sid-late-web')?.revoked).toBe(false)
+    expect(await sessionRejected(late, 'victim', db.user.sessionsCutoffAt)).toBe(false)
   })
 })
