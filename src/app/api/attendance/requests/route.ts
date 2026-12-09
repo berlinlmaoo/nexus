@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic"
 
 import { noteAttendanceChanged } from "@/lib/attendance-broadcast"
 import { mkdir, unlink, writeFile } from "fs/promises"
+import { randomUUID } from "crypto"
 import path from "path"
 import { NextRequest, NextResponse } from "next/server"
 import type { Prisma } from "@/generated/prisma/client"
@@ -806,7 +807,7 @@ export async function POST(request: NextRequest) {
       const uploadDir = path.join(process.cwd(), "public", "uploads", "attendance", "requests")
       await mkdir(uploadDir, { recursive: true })
       const ext = path.extname(supportingDocument.name) || ""
-      const safeName = `request-${session.user.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+      const safeName = `request-${session.user.id}-${randomUUID()}${ext}`
       const bytes = await supportingDocument.arrayBuffer()
       await writeFile(path.join(uploadDir, safeName), Buffer.from(bytes))
       supportingDocumentUrl = `/api/files/attendance/requests/${safeName}`

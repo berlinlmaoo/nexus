@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic"
 
 import { noteAttendanceChanged } from "@/lib/attendance-broadcast"
 import { mkdir, unlink, writeFile } from "fs/promises"
+import { randomUUID } from "crypto"
 import path from "path"
 import { NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
@@ -208,7 +209,7 @@ export async function POST(request: NextRequest) {
     const uploadDir = path.join(process.cwd(), "public", "uploads", "attendance")
     await mkdir(uploadDir, { recursive: true })
     const ext = path.extname(selfie.name) || ".jpg"
-    const safeName = `checkin-${session.user.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+    const safeName = `checkin-${session.user.id}-${randomUUID()}${ext}`
     const bytes = await selfie.arrayBuffer()
     await writeFile(path.join(uploadDir, safeName), Buffer.from(bytes))
     const photoUrl = `/api/files/attendance/${safeName}`
