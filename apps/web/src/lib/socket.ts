@@ -35,9 +35,48 @@ export async function getSocket(): Promise<Socket> {
     });
     // A tab left open across a deploy reconnects to a fresh server process whose Socket.IO server has
     // not been started yet: boot it again before every attempt, as the iOS app does.
-    socket.io.on("reconnect_attempt", () => { void bootServer(); });
+    socket.io.on("reconnect_attempt", () => {
+      void bootServer();
+    });
+    retryTransientRefusals(socket);
   }
   return socket;
+}
+
+/**
+ * The server's handshake refuses for good only a session it will not accept ("Invalid session",
+ * "Authentication required"); "Authentication failed" means it could not check right now (pages/api/socket.ts).
+ * socket.io-client never retries a refusal on its own, so that one is retried here with backoff, the way
+ * the iOS app does (SIOConnectRefusal).
+ */
+const SESSION_REFUSALS = new Set(["Invalid session", "Authentication required"]);
+function retryTransientRefusals(s: Socket) {
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  s.on("connect", () => {
+    attempt = 0;
+  });
+  s.on("connect_error", (error: Error) => {
+    if (s.active || SESSION_REFUSALS.has(error?.message) || timer) return;
+    const delay = Math.min(30_000, 1_000 * 2 ** attempt) * (0.5 + Math.random() / 2);
+    attempt += 1;
+    timer = setTimeout(() => {
+      timer = null;
+      if (socket === s && !s.connected && !s.active) {
+        void bootServer();
+        s.connect();
+      }
+    }, delay);
+  });
+}
+
+/**
+ * Connect again now, with the cookie the browser holds now. After a password change the server issues a
+ * new session and closes this tab's socket (it carried the old one); its own reconnect can race the new
+ * cookie and be refused. Does nothing while connected or while the client is already reconnecting itself.
+ */
+export function reconnectSocket() {
+  if (socket && !socket.connected && !socket.active) socket.connect();
 }
 
 export function disconnectSocket() {

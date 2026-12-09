@@ -5,6 +5,7 @@ import { decode } from "next-auth/jwt"
 import prisma from "@/lib/prisma"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { endLiveSockets, revokeSessionKeys, sessionKeyOf } from "@/lib/user-sessions"
+import { normalizeTokenUserId } from "@/lib/legacy-ids"
 
 /**
  * POST /api/auth/app-logout — ends THIS session on the server (security audit, 29 Sep 2026). Called by
@@ -28,6 +29,11 @@ export async function POST(req: NextRequest) {
     token = (await decode({ token: raw, secret, salt: cookieName })) as Record<string, unknown> | null
   } catch {
     token = null
+  }
+  // An old (pre-UUIDv7) user id, as the jwt callback and the socket handshake see it: the legacy session
+  // key and the socket revocation must name the user the same way (lib/legacy-ids.ts).
+  if (token) {
+    try { await normalizeTokenUserId(token) } catch { /* left as it is */ }
   }
   const userId = typeof token?.id === "string" ? token.id : typeof token?.sub === "string" ? token.sub : null
   if (!token || !userId) return NextResponse.json({ ok: true, revoked: false })

@@ -20,6 +20,15 @@ const m = vi.hoisted(() => ({
   // UserSession rows by key (`token` column) and RevokedSession keys.
   rows: new Map<string, { userId: string; revoked: boolean; lastActiveAt: Date; expiresAt: Date }>(),
   revoked: new Set<string>(),
+  // Session keys whose ledger read fails (the database blinking).
+  failRows: new Set<string>(),
+  // userId → a gate the handshake's room read waits on (to revoke while a handshake is in flight).
+  roomGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
+  // What app-logout's decode() answers, and old → new user ids (lib/legacy-ids.ts).
+  decoded: null as Record<string, unknown> | null,
+  legacy: new Map<string, string>(),
+  // Fake pg clients of the realtime bridge, newest last.
+  pgClients: [] as Array<import("events").EventEmitter>,
 }))
 
 vi.mock("next-auth/jwt", () => ({
@@ -27,8 +36,28 @@ vi.mock("next-auth/jwt", () => ({
     const t = m.tokens.get(req.cookies["test-token"] ?? "")
     return t ? { ...t, name: t.id } : null
   },
-  decode: async () => null,
+  decode: async () => (m.decoded ? { ...m.decoded } : null),
 }))
+
+vi.mock("@/lib/legacy-ids", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/legacy-ids")>()),
+  normalizeTokenUserId: async <T extends Record<string, unknown>>(token: T): Promise<T> => {
+    const t = token as Record<string, unknown>
+    for (const k of ["id", "sub"]) if (typeof t[k] === "string" && m.legacy.has(t[k] as string)) t[k] = m.legacy.get(t[k] as string)
+    return token
+  },
+}))
+
+vi.mock("pg", async () => {
+  const { EventEmitter } = await import("events")
+  class Client extends EventEmitter {
+    constructor() { super(); m.pgClients.push(this) }
+    async connect() {}
+    async query() { return { rows: [] } }
+    async end() {}
+  }
+  return { default: { Client }, Client }
+})
 
 vi.mock("@/lib/prisma", () => {
   type Where = { token?: string | { in?: string[]; not?: string }; userId?: string; revoked?: boolean }
@@ -56,6 +85,7 @@ vi.mock("@/lib/prisma", () => {
     },
     userSession: {
       findUnique: async ({ where }: { where: { token: string } }) => {
+        if (m.failRows.has(where.token)) throw new Error("connection terminated")
         const r = m.rows.get(where.token)
         return r ? { revoked: r.revoked, lastActiveAt: r.lastActiveAt, userId: r.userId } : null
       },
@@ -79,7 +109,13 @@ vi.mock("@/lib/prisma", () => {
       },
       deleteMany: async () => ({ count: 0 }),
     },
-    workspaceMember: { findMany: async () => [] },
+    workspaceMember: {
+      findMany: async ({ where }: { where: { userId: string } }) => {
+        const gate = m.roomGates.get(where.userId)
+        if (gate) { gate.entered(); await gate.release }
+        return []
+      },
+    },
   }
   return { default: prisma, prisma }
 })
@@ -89,8 +125,12 @@ vi.mock("@/lib/rbac", () => ({ checkProjectAccess: async () => ({ allowed: false
 vi.mock("@/lib/project-sheets", () => ({ resolveSheetAccess: async () => ({ allowed: false }) }))
 vi.mock("@/lib/audit-query", () => ({ resolveAuditAccess: async () => ({ ok: false }) }))
 
-import { eventBus, BUS_EVENTS } from "@/lib/event-bus"
-import { markSessionsEnded, revokeOtherSessions, revokeSessionKeys } from "@/lib/user-sessions"
+import { NextRequest } from "next/server"
+import { eventBus, BUS_EVENTS, setBusPublisher } from "@/lib/event-bus"
+import { markSessionsEnded, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
+import { getSessionCookieName } from "@/lib/session-cookie"
+import { startRealtimeBridge } from "@/lib/realtime-bridge"
+import { POST as appLogout } from "@/app/api/auth/app-logout/route"
 
 let http: HTTPServer
 let url = ""
@@ -214,6 +254,23 @@ describe("signing a session out closes its live sockets, and only its", () => {
     expect((await attempt(a.name)).result).toBe("Invalid session")
   })
 
+  it("a sign-out while the handshake is still in flight refuses it before it joins any room", async () => {
+    const t = mint("u-bob")
+    let entered!: () => void
+    const inRooms = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.roomGates.set("u-bob", { entered, release: new Promise<void>((r) => { release = r }) })
+    try {
+      const pendingAttempt = attempt(t.name)
+      await inRooms // past the session check, reading its rooms
+      await revokeSessionKeys("u-bob", [t.sid!])
+      release()
+      expect((await pendingAttempt).result).toBe("Invalid session")
+    } finally {
+      m.roomGates.delete("u-bob")
+    }
+  })
+
   it("'sign out other sessions' keeps the caller's own socket", async () => {
     const keep = mint("u-alice")
     const gone = mint("u-alice")
@@ -228,6 +285,8 @@ describe("signing a session out closes its live sockets, and only its", () => {
     expect(await rNoRow).toBe("transport close")
     expect(await rKeep).toBeNull()
     expect((await attempt(gone.name)).result).toBe("Invalid session")
+    // The row-less one was cached as live here: its reconnect must not ride that answer past the cutoff.
+    expect((await attempt(noRow.name)).result).toBe("Invalid session")
   })
 
   it("a sessionVersion bump (markSessionsEnded) closes every socket of the user but the kept session", async () => {
@@ -255,5 +314,85 @@ describe("signing a session out closes its live sockets, and only its", () => {
 
     expect(await r).toBe("transport close")
     expect((await attempt(t.name)).result).toBe("Invalid session")
+  })
+})
+
+describe("unknown session state, cutoff races, legacy ids", () => {
+  it("a handshake whose ledger cannot be read is refused with the retryable error, not 'Invalid session'", async () => {
+    const t = mint("u-alice")
+    m.failRows.add(t.sid!)
+    try {
+      expect((await attempt(t.name)).result).toBe("Authentication failed")
+      // HTTP keeps its rule: a database error never signs anyone out.
+      expect(await sessionRejected(m.tokens.get(t.name)!, "u-alice", null)).toBe(false)
+    } finally {
+      m.failRows.delete(t.sid!)
+    }
+    await connected(t.name)
+  })
+
+  it("a row created while 'sign out other sessions' runs is refused once the cutoff is visible", async () => {
+    const t = mint("u-alice", { iat: nowSec() - 120, row: false })
+    // The cutoff the caller read (none) is older than the database's.
+    m.users.get("u-alice")!.sessionsCutoffAt = new Date(Date.now() - 1_000)
+    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", null)).toBe("rejected")
+    expect(m.rows.get(t.sid!)?.revoked).toBe(true)
+  })
+
+  it("app-logout of a legacy-id token without a sid ends the sockets the handshake knows under the new id", async () => {
+    m.legacy.set("old-alice", "u-alice")
+    const iat = nowSec()
+    m.tokens.set("legacy-tok", { id: "old-alice", iat, exp: iat + 3600, sessionVersion: 1 })
+    const s = await connected("legacy-tok")
+    const r = disconnectReason(s)
+    const heard: unknown[] = []
+    const listen = (d: unknown) => heard.push(d)
+    eventBus.on(BUS_EVENTS.SESSIONS_ENDED, listen)
+    m.decoded = { id: "old-alice", iat }
+    vi.stubEnv("AUTH_SECRET", "test-secret")
+    try {
+      const req = new NextRequest("http://localhost/api/auth/app-logout", {
+        method: "POST",
+        headers: { cookie: `${getSessionCookieName()}=x` },
+      })
+      expect((await appLogout(req)).status).toBe(200)
+    } finally {
+      eventBus.off(BUS_EVENTS.SESSIONS_ENDED, listen)
+      m.decoded = null
+      vi.unstubAllEnvs()
+    }
+    expect(heard).toEqual([{ userId: "u-alice", sids: [`legacy:u-alice:${iat}`] }])
+    expect(await r).toBe("transport close")
+    expect((await attempt("legacy-tok")).result).toBe("Invalid session")
+  })
+})
+
+describe("the bridge to the other process drops and comes back", () => {
+  it("a revocation sent while it was down is caught by re-checking every connected session", async () => {
+    startRealtimeBridge()
+    await vi.waitFor(() => expect(m.pgClients.length).toBe(1))
+    await new Promise((r) => setTimeout(r, 20)) // LISTEN done, publisher installed
+
+    const t = mint("u-alice")
+    const keep = mint("u-bob")
+    const [s, sKeep] = await Promise.all([connected(t.name), connected(keep.name)]) // both cached as live here
+    const [r, rKeep] = [disconnectReason(s, 1_500), disconnectReason(sKeep, 1_500)]
+
+    vi.useFakeTimers({ toFake: ["setTimeout"] })
+    try {
+      m.pgClients[0].emit("error", new Error("connection lost")) // the bridge drops; its retry is scheduled
+      // Meanwhile the other process revoked the session; its SESSIONS_ENDED went nowhere.
+      m.rows.get(t.sid!)!.revoked = true
+      m.revoked.add(t.sid!)
+      vi.advanceTimersByTime(15_000) // the retry runs: a new LISTEN connection
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(m.pgClients.length).toBe(2)
+
+    expect(await r).toBe("transport close")
+    expect(await rKeep).toBeNull()
+    expect((await attempt(t.name)).result).toBe("Invalid session")
+    setBusPublisher(null)
   })
 })

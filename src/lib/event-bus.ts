@@ -141,5 +141,11 @@ export const BUS_EVENTS = {
   SESSIONS_ENDED: "sessions-ended",
 } as const
 
+/** Events of this process only (never bridged). */
+export const LOCAL_EVENTS = {
+  /** The bridge (lib/realtime-bridge.ts) is listening (again): whatever it carried while down was lost. */
+  BRIDGE_UP: "realtime-bridge-up",
+} as const
+
 // Every named event crosses processes (lib/realtime-bridge.ts).
 for (const name of Object.values(BUS_EVENTS)) BRIDGED.add(name)

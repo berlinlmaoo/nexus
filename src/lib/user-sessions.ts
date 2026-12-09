@@ -38,7 +38,7 @@ const FALLBACK_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000
 
 type HeaderSource = { get(name: string): string | null } | null | undefined
 
-type Entry = { revoked: boolean; checkedAt: number; touchedAt: number }
+type Entry = { revoked: boolean; checkedAt: number; touchedAt: number; userId: string }
 const cache = new Map<string, Entry>()
 
 function remember(key: string, entry: Entry) {
@@ -86,7 +86,7 @@ export async function recordUserSession(input: {
       }],
       skipDuplicates: true,
     })
-    remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now })
+    remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now, userId: input.userId })
   } catch (e) {
     log.error("record session failed", { userId: input.userId, error: String(e) })
   }
@@ -104,11 +104,25 @@ export async function sessionRejected(
   cutoffAt: Date | null | undefined,
   headers?: HeaderSource,
 ): Promise<boolean> {
+  return (await sessionStatus(token, userId, cutoffAt, headers)) === "rejected"
+}
+
+/**
+ * sessionRejected's answer with the database error kept apart: "unknown" when the ledger could not be
+ * read. The socket handshake (pages/api/socket.ts) refuses "unknown" with an error clients retry, rather
+ * than letting a socket in whose revocation it could not check.
+ */
+export async function sessionStatus(
+  token: TokenLike,
+  userId: string,
+  cutoffAt: Date | null | undefined,
+  headers?: HeaderSource,
+): Promise<"live" | "rejected" | "unknown"> {
   const key = sessionKeyOf(token)
-  if (!key) return false
+  if (!key) return "live"
   const now = Date.now()
   let entry = cache.get(key)
-  if (entry?.revoked) return true
+  if (entry?.revoked) return "rejected"
   try {
     if (!entry || now - entry.checkedAt > RECHECK_MS) {
       const [row, revokedRow] = await Promise.all([
@@ -136,11 +150,21 @@ export async function sessionRejected(
             skipDuplicates: true,
           })
           touchedAt = now
+          // "Sign out other sessions" may have run between the cutoff read above and this row's insert:
+          // it stamps the cutoff first and then revokes the rows it finds (revokeOtherSessions), so either
+          // it found this row, or the cutoff is visible now. Read it again and end this one if so.
+          if (iatMs !== null) {
+            const fresh = await prisma.user.findUnique({ where: { id: userId }, select: { sessionsCutoffAt: true } })
+            if (fresh?.sessionsCutoffAt && iatMs < fresh.sessionsCutoffAt.getTime()) {
+              revoked = true
+              await prisma.userSession.updateMany({ where: { token: key, userId }, data: { revoked: true } })
+            }
+          }
         }
       }
-      entry = { revoked, checkedAt: now, touchedAt }
+      entry = { revoked, checkedAt: now, touchedAt, userId }
       remember(key, entry)
-      if (revoked) return true
+      if (revoked) return "rejected"
     }
     if (now - entry.touchedAt > TOUCH_EVERY_MS) {
       entry.touchedAt = now
@@ -159,8 +183,9 @@ export async function sessionRejected(
     }
   } catch (e) {
     log.error("session check failed", { error: String(e) })
+    return "unknown"
   }
-  return false
+  return "live"
 }
 
 /**
@@ -186,6 +211,11 @@ export function forgetSessionKeys(keys: string[]): void {
   for (const k of keys) if (cache.get(k)?.revoked === false) cache.delete(k)
 }
 
+/** The same for every cached session of this user but `exceptKey` (sign out other sessions, a version bump). */
+export function forgetUserSessions(userId: string, exceptKey: string | null): void {
+  for (const [k, e] of cache) if (e.userId === userId && !e.revoked && k !== exceptKey) cache.delete(k)
+}
+
 /**
  * Sign these sessions out: the rows are marked revoked (they leave the list) and each key goes into
  * RevokedSession, which the jwt callback also honours. Takes effect in this process at once.
@@ -200,7 +230,7 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
     data: keys.map((sid) => ({ sid, userId, expiresAt: expiry.get(sid) ?? new Date(now + FALLBACK_LIFETIME_MS) })),
     skipDuplicates: true,
   })
-  for (const k of keys) remember(k, { revoked: true, checkedAt: now, touchedAt: now })
+  for (const k of keys) remember(k, { revoked: true, checkedAt: now, touchedAt: now, userId })
   endLiveSockets(userId, { sids: keys })
   // Housekeeping: revocations past their token's expiry mean nothing.
   await prisma.revokedSession.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }).catch(() => null)
@@ -212,11 +242,13 @@ export async function revokeSessionKeys(userId: string, keys: string[]): Promise
  * shown up since (no row yet) is refused too.
  */
 export async function revokeOtherSessions(userId: string, keepKey: string | null): Promise<number> {
+  // Cutoff first, rows second: a row created concurrently is either found here or, when its creator
+  // reads the cutoff again after inserting (sessionStatus), refused there.
+  await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: new Date() } })
   const rows = await prisma.userSession.findMany({
     where: { userId, revoked: false, ...(keepKey && { token: { not: keepKey } }) },
     select: { token: true },
   })
-  await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: new Date() } })
   const revoked = await revokeSessionKeys(userId, rows.map((r) => r.token))
   // Also a socket whose session has no row (its handshake could not record one).
   endLiveSockets(userId, { exceptSid: keepKey })

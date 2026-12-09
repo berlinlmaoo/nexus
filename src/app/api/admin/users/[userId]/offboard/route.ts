@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma"
 import { getAdminSessionContext } from "@/lib/admin-access"
 import { logAudit } from "@/lib/audit"
 import { syncUserRoomsSafe } from "@/lib/chat-membership"
+import { endLiveSockets } from "@/lib/user-sessions"
 import { forgetRecipientState } from "@/lib/notification-service"
 import { formatAttendanceDateKey } from "@/lib/attendance"
 import { ORG_WORKSPACE_ID } from "@/lib/org"
@@ -92,6 +93,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     forgetRecipientState(userId)
     // Out of every chat room of the workspaces they left; their messages stay.
     await syncUserRoomsSafe(userId, "offboarded")
+    // The sessionVersion bump ended every session of theirs: their open sockets close too (after the commit).
+    endLiveSockets(userId, { exceptSid: null })
 
     await logAudit({
       action: "offboard",

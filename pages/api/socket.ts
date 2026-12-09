@@ -2,7 +2,7 @@ import { Server as IOServer } from "socket.io"
 import type { NextApiRequest, NextApiResponse } from "next"
 import type { Server as HTTPServer } from "http"
 import type { Socket as NetSocket } from "net"
-import { eventBus, BUS_EVENTS } from "@/lib/event-bus"
+import { eventBus, BUS_EVENTS, LOCAL_EVENTS } from "@/lib/event-bus"
 import { getToken } from "next-auth/jwt"
 import { getSessionCookieName, shouldUseSecureAuthCookies } from "@/lib/session-cookie"
 import { createLogger } from "@/lib/logger"
@@ -11,7 +11,7 @@ import { checkProjectAccess } from "@/lib/rbac"
 import prisma from "@/lib/prisma"
 import { isDeletedAccountEmail } from "@/lib/account-deletion"
 import { sessionVersionRejects } from "@/lib/session-version"
-import { forgetSessionKeys, sessionKeyOf, sessionRejected } from "@/lib/user-sessions"
+import { forgetSessionKeys, forgetUserSessions, sessionKeyOf, sessionStatus } from "@/lib/user-sessions"
 import { conversationMemberAccess } from "@/lib/chat-access"
 import { resolveAuditAccess } from "@/lib/audit-query"
 import { isOrgBodPlus, ORG_WORKSPACE_ID } from "@/lib/org"
@@ -46,6 +46,8 @@ export interface NextApiResponseWithSocket extends NextApiResponse {
  *   audit           users who pass resolveAuditAccess, i.e. may open Control Room → Audit
  */
 const AUDIT_ROOM = "audit"
+/** A handshake in progress, for SESSIONS_ENDED to cancel (io.use below). */
+type PendingHandshake = { userId: string; key: string | null; ended: boolean }
 /** A burst of audit writes (a bulk action, a reorder) reaches the audit room as one ping. */
 const AUDIT_PING_COALESCE_MS = 250
 /** `attendance-board-changed`: at most one per viewer per this long; the first of a burst waits this short a moment. */
@@ -426,6 +428,46 @@ export function initializeSocketServer(
   }
 
   // Authenticate socket connections via JWT
+  /** Handshakes past the token check and not yet registered as sockets (SESSIONS_ENDED cancels them). */
+  const handshaking = new Set<PendingHandshake>()
+
+  /** Every connected socket's session, checked again by the rules of the handshake; those that fail are closed. */
+  async function revalidateSessions(): Promise<number> {
+    const byUser = new Map<string, Socket[]>()
+    for (const socket of io.sockets.sockets.values()) {
+      const userId = socket.data.userId as string | undefined
+      if (!userId) continue
+      const list = byUser.get(userId) ?? []
+      list.push(socket)
+      byUser.set(userId, list)
+    }
+    let closed = 0
+    for (const [userId, sockets] of byUser) {
+      let owner: { email: string | null; sessionVersion: number; deactivatedAt: Date | null; sessionsCutoffAt: Date | null } | null
+      try {
+        owner = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { email: true, sessionVersion: true, deactivatedAt: true, sessionsCutoffAt: true },
+        })
+      } catch {
+        continue // unknown: left as it is, the next re-check or sign-out decides
+      }
+      forgetUserSessions(userId, null)
+      for (const socket of sockets) {
+        const token = (socket.data.sessionToken as Record<string, unknown> | undefined) ?? { id: userId }
+        const gone =
+          !owner || isDeletedAccountEmail(owner.email) || !!owner.deactivatedAt ||
+          sessionVersionRejects(token.sessionVersion, owner.sessionVersion) ||
+          (await sessionStatus(token, userId, owner.sessionsCutoffAt)) === "rejected"
+        if (!gone || !socket.connected) continue
+        log.info("session no longer valid on re-check: socket closed", { userId })
+        socket.conn.close()
+        closed++
+      }
+    }
+    return closed
+  }
+
   io.use(async (socket, next) => {
     try {
       const cookies = socket.handshake.headers.cookie
@@ -459,18 +501,24 @@ export function initializeSocketServer(
       if (!token?.id) return next(new Error("Invalid session"))
       // Old (pre-UUIDv7) user id in a JWT minted before the conversion (lib/legacy-ids.ts).
       await normalizeTokenUserId(token as Record<string, unknown>)
+      // From here on a sign-out of this session (SESSIONS_ENDED) cancels the handshake too, not only a
+      // socket that has already connected.
+      const pending: PendingHandshake = { userId: token.id as string, key: sessionKeyOf(token), ended: false }
+      handshaking.add(pending)
+      socket.data.pending = pending
+      const refuse = (message: string) => { handshaking.delete(pending); next(new Error(message)) }
       // A deleted account keeps its conversation memberships (chat history stays), so its
       // leftover JWT must not be allowed back into those rooms.
       const owner = await prisma.user.findUnique({
         where: { id: token.id as string },
         select: { email: true, sessionVersion: true, deactivatedAt: true, sessionsCutoffAt: true, name: true, avatar: true },
       })
-      if (!owner || isDeletedAccountEmail(owner.email)) return next(new Error("Invalid session"))
+      if (!owner || isDeletedAccountEmail(owner.email)) return refuse("Invalid session")
       // Offboarded (lib/offboarding.ts): out of the company, so out of its chat rooms too.
-      if (owner.deactivatedAt) return next(new Error("Invalid session"))
+      if (owner.deactivatedAt) return refuse("Invalid session")
       // Revoked (password reset, a password set by a BoD, a change from the web): the same rule as the
       // jwt callback in lib/auth.ts. A token without the field — issued before revocation existed — stays valid.
-      if (sessionVersionRejects(token.sessionVersion, owner.sessionVersion)) return next(new Error("Invalid session"))
+      if (sessionVersionRejects(token.sessionVersion, owner.sessionVersion)) return refuse("Invalid session")
       // This one session signed out (logout, Settings > Active sessions, "sign out other sessions"): the same
       // rule as the jwt callback, so a token every HTTP call refuses is refused here too.
       const handshakeHeaders = {
@@ -479,11 +527,15 @@ export function initializeSocketServer(
           return (Array.isArray(v) ? v[0] : v) ?? null
         },
       }
-      if (await sessionRejected(token, token.id as string, owner.sessionsCutoffAt, handshakeHeaders)) {
-        return next(new Error("Invalid session"))
-      }
-      // Which session this socket belongs to, so a later sign-out can close it (SESSIONS_ENDED below).
-      socket.data.sessionKey = sessionKeyOf(token)
+      const status = await sessionStatus(token, token.id as string, owner.sessionsCutoffAt, handshakeHeaders)
+      if (status === "rejected") return refuse("Invalid session")
+      // The ledger could not be read: not let in unchecked, and not "Invalid session" either (the apps stop
+      // retrying on that). "Authentication failed" is the error both clients retry.
+      if (status === "unknown") return refuse("Authentication failed")
+      // Which session this socket belongs to, so a later sign-out can close it (SESSIONS_ENDED below), and
+      // what a re-check needs of its token (revalidateSessions).
+      socket.data.sessionKey = pending.key
+      socket.data.sessionToken = { id: token.id, sub: token.sub, sid: token.sid, iat: token.iat, exp: token.exp, sessionVersion: token.sessionVersion }
 
       socket.data.userId = token.id as string
       // The database's name over the token's (a rename shows at once), and the photo, which the token
@@ -494,13 +546,28 @@ export function initializeSocketServer(
       // Joined synchronously on "connection" below, so the rooms are in place before the client's
       // connect event fires and nothing emitted after that can miss it.
       socket.data.serverRooms = await serverAssignedRooms(token.id as string)
+      // Signed out while the rooms were read.
+      if (pending.ended) return refuse("Invalid session")
+      // Kept in `handshaking` until "connection" (socket.io registers the socket a tick after next()).
+      socket.conn.once("close", () => handshaking.delete(pending))
       next()
     } catch {
+      const pending = socket.data.pending as PendingHandshake | undefined
+      if (pending) handshaking.delete(pending)
       next(new Error("Authentication failed"))
     }
   })
 
   io.on("connection", (socket) => {
+    const pending = socket.data.pending as PendingHandshake | undefined
+    if (pending) {
+      handshaking.delete(pending)
+      // Signed out between the handshake's end and this registration: closed before it joins anything.
+      if (pending.ended) {
+        socket.conn.close()
+        return
+      }
+    }
     const serverRooms = socket.data.serverRooms as string[] | undefined
     if (serverRooms?.length) socket.join(serverRooms)
     // Block editor live rooms (Yjs): their own events and access checks, lib/collab-rooms.ts.
@@ -709,15 +776,27 @@ export function initializeSocketServer(
   eventBus.on(BUS_EVENTS.SESSIONS_ENDED, (data: { userId?: string; sids?: string[]; exceptSid?: string | null }) => {
     if (!data?.userId) return
     const sids = Array.isArray(data.sids) ? new Set(data.sids) : null
+    const exceptSid = data.exceptSid ?? null
+    // This process's cached "live" answers for the whole scope go, so a reconnect is checked against the
+    // database (a revocation made by the other process, or a row-less session behind a cutoff).
     if (sids) forgetSessionKeys([...sids])
+    else forgetUserSessions(data.userId, exceptSid)
+    const ended = (key: string | null | undefined) => (sids ? key != null && sids.has(key) : !(exceptSid && key === exceptSid))
+    for (const pending of handshaking) {
+      if (pending.userId === data.userId && ended(pending.key)) pending.ended = true
+    }
     for (const socket of io.sockets.sockets.values()) {
       if (socket.data.userId !== data.userId) continue
-      const key = socket.data.sessionKey as string | null | undefined
-      const ended = sids ? key != null && sids.has(key) : !(data.exceptSid && key === data.exceptSid)
-      if (!ended) continue
+      if (!ended(socket.data.sessionKey as string | null | undefined)) continue
       log.info("session signed out: socket closed", { userId: data.userId })
       socket.conn.close()
     }
+  })
+
+  // The bridge to the other process (lib/realtime-bridge.ts) was down: a SESSIONS_ENDED sent meanwhile is
+  // lost, so every connected socket's session is checked against the database again once it is back up.
+  eventBus.on(LOCAL_EVENTS.BRIDGE_UP, () => {
+    void revalidateSessions().catch((error) => log.warn("session re-check failed", { error: String(error) }))
   })
 
   // A form's builder content changed (live co-editing, lib/form-coedit-server.ts): to its editors' room.
