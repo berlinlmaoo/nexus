@@ -209,7 +209,7 @@ components:
 
 NEXUS is Z Networks' unified operations workspace covering tasks, projects, calendars, attendance, chat, documents, forms, legal workflows, and GIDEON assistance across Web (`apps/web`) and native iOS / iPadOS / macOS (`apps/ios`). Its visual world behaves like a sunlit, well-ordered operations desk: a cool hint-of-sky canvas (`#f8f9fb` in light mode, deep navy-ink `#0d1017` / `#11141b` in dark mode) holds crisp soft-cornered cards separated by clean 1px hairlines rather than heavy drop shadows. Primary decisions land in authoritative Onyx (`#202023`), while Brand Violet (`#7b68ee` fill, `#6247d6` light text, `#b3a6ff` dark text) carries focus states, active toggles, and navigational emphasis.
 
-Restraint gives NEXUS room to feel alive where progress happens. Most workspace surfaces stay quiet and high-contrast so dense schedules, tables, and task properties scan effortlessly. Against that calm backdrop, three approved pastel-to-rich Dashboard Stat Cards (Projects, Tasks, Quests) act as a deliberate focal triad, expanding smoothly via shared-geometry spring morphs into centered detail panels. On Web, task details always open in a centered modal popup (`TaskDetailPanel`) rather than a cramped right-hand side peek, preserving focus on properties, comments, and the document body.
+Restraint gives NEXUS room to feel alive where progress happens. Most workspace surfaces stay quiet and high-contrast so dense schedules, tables, and task properties scan effortlessly. Against that calm backdrop, three provisional pastel-to-rich Dashboard Stat Cards (Projects, Tasks, Quests; status: Menunggu keputusan Berlin / pending owner decision after full screen review) currently act as a focal triad, expanding smoothly via shared-geometry spring morphs into centered detail panels. On Web, task details always open in a centered modal popup (`TaskDetailPanel`) rather than a cramped right-hand side peek, preserving focus on properties, comments, and the document body.
 
 Dial: ENERGY 2 / RHYTHM 2 / MOTION 2. Confirmed visual rejections include floating shadows on passive cards, frosted glass stacked across multiple simultaneous layers, uppercase tracked eyebrow badges above titles, right-hand task side-peeks on web, decorative emoji or unrelated sparkle glyphs, uncapped notification counters, and fabricated placeholder data.
 
@@ -249,10 +249,10 @@ NEXUS uses a cool neutral workspace palette anchored by high-contrast Onyx actio
 - **Hairline Border & Control Outline** (`#e6e8ec` light / `#333b52` iOS dark / `#2a2f3a` web dark): Standard 1px structural divider (`--border`, `NX.border`). Unchecked switches and checkboxes use `--control-border` (`#878e98` light / `#6b7381` dark) to clear 3:1 non-text contrast.
 - **Modal Scrim** (`rgba(15, 23, 42, 0.4)` light / `rgba(0, 0, 0, 0.6)` dark): Backdrop veil behind dialogs (`--scrim`).
 
-### Approved Brand Overrides & Semantic Palettes
+### Brand Surface Overrides, Provisional Specs & Semantic Palettes
 
 - **Auth & Login Surface (Approved Light-Only Spec):** Login, registration, and password-reset screens sit on Warm Cream (`#fdfcfb`, `.force-light` on web, `.preferredColorScheme(.light)` on iOS). Auth inputs use a distinct muted-violet border (`#837ba0`), high-opacity white fill (`rgba(255, 255, 255, 0.85)` on web; `rgba(255, 255, 255, 0.88)` on iOS), and Brand Violet focus border/ring (`#7b68ee`). Local secondary copy inside the frosted login card uses `#525a64` for elevated readability over translucent glass, while the global `--muted-foreground` / `NX.mutedFg` token remains `#656d76`.
-- **Dashboard Stat Card Gradients (Approved Identity Override):** The three top Dashboard Stat Cards intentionally preserve vibrant `150deg` pastel-to-rich gradients with white foreground text as a signature brand triad:
+- **Dashboard Stat Card Gradients (Menunggu keputusan Berlin / Provisional):** The three top Dashboard Stat Cards currently carry `150deg` pastel-to-rich gradients with white foreground text in code; this treatment is provisional and pending Berlin's decision after full screen review:
   - **Projects:** `#c4b5fd` to `#7c3aed` (glow `#a78bfa`)
   - **Tasks:** `#6ee7b7` to `#059669` (glow `#34d399`)
   - **Quests:** `#fcd34d` to `#ea580c` (glow `#fbbf24`)
@@ -348,9 +348,9 @@ Operational inputs stay calm and border-light, while signed-out auth forms carry
 - **OTP Input (`OneTimeCodeField`):** Centered 6-digit ASCII numeric monospace (`26pt` bold, `10pt` tracking) with `.oneTimeCode` autofill.
 
 ### Cards & Dashboard Stat Cards
-Standard cards stay quiet on the canvas; the three Dashboard Stat Cards are the sole approved colorful gradient hero row.
+Standard cards stay quiet on the canvas; the three Dashboard Stat Cards are currently the only colorful gradient hero row (provisional, Menunggu keputusan Berlin after full screen review).
 - **Soft Surface Card (`.card` / `nexusCard`):** `24px` radius, `#ffffff` (`#1c2130` iOS dark / `#181c25` web dark) fill, `1px` hairline border (`#e6e8ec` / `#333b52` / `#2a2f3a`), `16px`–`20px` padding. Interactive cards opt in (`.card--interactive`) to `-2px` hover lift, subtle primary border, and `--shadow-pop`.
-- **Dashboard Gradient Stat Cards (`StatCardButton` / `StatCardView`):** 3-column equal-height row (`Projects` `#c4b5fd -> #7c3aed`, `Tasks` `#6ee7b7 -> #059669`, `Quests` `#fcd34d -> #ea580c`), `24px` radius, `150deg` gradient, frosted white icon badge (`bg-white/25`), Plus Jakarta Sans bold figure (`30px`–`36px`), and shared-layout spring morph into a centered detail panel (`max-w-lg` web / `560pt` iOS). On load error, displays an explicit retry prompt instead of a fake zero.
+- **Dashboard Gradient Stat Cards (`StatCardButton` / `StatCardView`, Provisional / Menunggu keputusan Berlin):** 3-column equal-height row (`Projects` `#c4b5fd -> #7c3aed`, `Tasks` `#6ee7b7 -> #059669`, `Quests` `#fcd34d -> #ea580c`), `24px` radius, `150deg` gradient, frosted white icon badge (`bg-white/25`), Plus Jakarta Sans bold figure (`30px`–`36px`), and shared-layout spring morph into a centered detail panel (`max-w-lg` web / `560pt` iOS). Pending owner decision after full screen review. On load error, displays an explicit retry prompt instead of a fake zero.
 
 ### Chips & Status Pills
 Compact full-capsule indicators engineered for AA legibility without visual clutter.
@@ -384,7 +384,7 @@ Every data surface ships all three operational states using one shared component
 - **Do** use Onyx (`#202023` light / `#e6e8ec`–`#e8eaef` dark) for primary CTAs and Brand Violet (`#7b68ee` fill, `#6247d6` light text/small fill, `#b3a6ff` dark text) for focus rings, active switches, links, and selection highlights.
 - **Do** define cards with soft 24px corners (`rounded-3xl` / `nexusCard(radius: 24)`) and 1px hairline borders (`#e6e8ec` light / `#333b52` iOS dark / `#2a2f3a` web dark) over `#f8f9fb` / `#0d1017`–`#11141b` canvases.
 - **Do** apply the approved auth form tokens on login, register, and reset screens: `#837ba0` input border, `white/85` (web) or `white/88` (iOS) input fill, `#7b68ee` focus ring, `#525a64` local secondary text on the frosted login card, and `11px` for the web `"or"` divider while keeping global `--muted-foreground` / `NX.mutedFg` at `#656d76`.
-- **Do** preserve the three Dashboard Stat Card pastel-to-rich gradients (`Projects` `#c4b5fd` to `#7c3aed`, `Tasks` `#6ee7b7` to `#059669`, `Quests` `#fcd34d` to `#ea580c`) as an explicit brand-identity override.
+- **Do** treat the three Dashboard Stat Card pastel-to-rich gradients (`Projects` `#c4b5fd` to `#7c3aed`, `Tasks` `#6ee7b7` to `#059669`, `Quests` `#fcd34d` to `#ea580c`) as provisional (Menunggu keputusan Berlin / pending owner decision after full screen review) rather than extending this gradient style to other cards.
 - **Do** open Web task details in the centered `TaskDetailPanel` modal (`max-w-3xl`, `sm:rounded-3xl`) with FLIP morph and full keyboard Escape + focus-trap support.
 - **Do** use `Plus Jakarta Sans` for display/headings and `Inter` for body/UI at `>= 11px` / `11pt`, and use `Font.custom(..., size:, relativeTo:)` on new iOS screens to honor Dynamic Type.
 - **Do** pair every data view with complete Empty, Loading, and Error states (`EmptyState`, `Skeleton`, `LoadError` / `LoadErrorView`) stating the cause and the next recovery action.
