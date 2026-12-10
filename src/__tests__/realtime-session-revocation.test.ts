@@ -152,7 +152,7 @@ vi.mock("@/lib/audit-query", () => ({ resolveAuditAccess: async () => ({ ok: fal
 
 import { NextRequest } from "next/server"
 import { eventBus, BUS_EVENTS, setBusPublisher } from "@/lib/event-bus"
-import { cutoffAfter, forgetSessionKeys, markSessionsEnded, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
+import { cutoffAfter, forgetSessionKeys, markSessionsEnded, newSessionStamp, recordUserSession, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { startRealtimeBridge } from "@/lib/realtime-bridge"
 import { POST as appLogout } from "@/app/api/auth/app-logout/route"
@@ -679,5 +679,28 @@ describe("one issued-at value: the session check and the socket revocation alway
     m.tokens.get(t.name)!.sit = cutoffMs / 1000 - 1
     expect((await attempt(t.name)).result).toBe("Invalid session")
   })
-})
 
+  it("'sign out other sessions' landing between the stamp and the ledger write still ends that session (HTTP and socket)", async () => {
+    const keep = mint("u-alice")
+    // A login picks its sid and sit, then is held up (passkey checks, ...) before it records the row.
+    const late = newSessionStamp()
+    const lateTok = `t${++n}`
+    m.tokens.set(lateTok, { id: "u-alice", sid: late.sid, sit: late.sit, iat: late.sit, exp: late.sit + 3600, sessionVersion: 1 })
+    // Meanwhile the user signs out every other session: its row list cannot contain this one yet.
+    await revokeOtherSessions("u-alice", keep.sid!)
+    expect(m.rows.has(late.sid)).toBe(false)
+    await recordUserSession({ userId: "u-alice", sid: late.sid, sit: late.sit })
+    // A login whose stamp comes after the sign-out is left alone.
+    const after = newSessionStamp()
+    const afterTok = `t${++n}`
+    m.tokens.set(afterTok, { id: "u-alice", sid: after.sid, sit: after.sit, iat: after.sit, exp: after.sit + 3600, sessionVersion: 1 })
+    await recordUserSession({ userId: "u-alice", sid: after.sid, sit: after.sit })
+
+    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
+    expect(m.rows.get(late.sid)?.revoked).toBe(true)
+    expect(await sessionRejected(m.tokens.get(lateTok)!, "u-alice", cutoffAt)).toBe(true)
+    expect((await attempt(lateTok)).result).toBe("Invalid session")
+    expect(await sessionRejected(m.tokens.get(afterTok)!, "u-alice", cutoffAt)).toBe(false)
+    expect((await attempt(afterTok)).result).toBe("connected")
+  })
+})

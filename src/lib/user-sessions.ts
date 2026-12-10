@@ -99,7 +99,16 @@ export function issuedAtOf(token: TokenLike | null | undefined): number | null {
   return null
 }
 
-/** Record a session at sign-in. Never throws: a sign-in must not fail over the ledger. */
+/**
+ * Record a session at sign-in. Never throws: a sign-in must not fail over the ledger.
+ *
+ * "Sign out other sessions" may land between the moment this session's `sit` was chosen and this write
+ * (the login route still had work to do): its row list was read before this row existed, so this row
+ * would escape it, and every check trusts an active row. So the cutoff is read again after the insert,
+ * and a session issued before it is signed out here like the others. revokeOtherSessions stamps the
+ * cutoff before it lists the rows, so one of the two always sees the other: either its list found this
+ * row, or this read finds its cutoff.
+ */
 export async function recordUserSession(input: {
   userId: string
   sid: string
@@ -109,6 +118,7 @@ export async function recordUserSession(input: {
   expiresAt?: Date
 }): Promise<void> {
   const now = Date.now()
+  const seq = invalidations
   try {
     await prisma.userSession.createMany({
       data: [{
@@ -121,7 +131,13 @@ export async function recordUserSession(input: {
       }],
       skipDuplicates: true,
     })
-    remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now, userId: input.userId })
+    const user = await prisma.user.findUnique({ where: { id: input.userId }, select: { sessionsCutoffAt: true } })
+    if (user?.sessionsCutoffAt && input.sit * 1000 < user.sessionsCutoffAt.getTime()) {
+      await revokeSessionKeys(input.userId, [input.sid])
+      return
+    }
+    // A sign-out heard while this ran may postdate the read above: leave the answer to the next check.
+    if (seq === invalidations) remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now, userId: input.userId })
   } catch (e) {
     log.error("record session failed", { userId: input.userId, error: String(e) })
   }
