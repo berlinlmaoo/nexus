@@ -78,11 +78,11 @@ const statusBadge: Record<string, { label: string; cls: string }> = {
   completed: { label: "Completed", cls: "bg-muted text-muted-foreground" },
 };
 
+// Only the statuses the server's ProjectStatus enum has (ACTIVE, COMPLETED, ARCHIVED): "Planning" and
+// "On hold" were offered too and could never match a project.
 const statusOptions = [
   { value: "all", label: "All projects" },
   { value: "ACTIVE", label: "Active" },
-  { value: "PLANNING", label: "Planning" },
-  { value: "ON_HOLD", label: "On hold" },
   { value: "COMPLETED", label: "Completed" },
   { value: "ARCHIVED", label: "Archived" },
 ];
