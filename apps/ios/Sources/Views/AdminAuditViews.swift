@@ -104,6 +104,7 @@ struct AdminAuditSection: View {
         // one it sees made elsewhere, turns the row's "Restorable" into "Restored".
         .sheet(item: $opened) { log in
             AuditEntrySheet(log: log, onRestored: { restoredHere(log.id) },
+                            onDenied: { error, epoch in accessFailed(error, epoch: epoch) },
                             controlRoomTabs: controlRoomTabs, openTab: openTab)
                 .environment(auth).environment(router)
         }
@@ -237,17 +238,20 @@ struct AdminAuditSection: View {
         // Only the unfiltered first page is kept on disk: it is the one somebody opens the tab to
         // see, and a filtered page from a week ago shown as "the answer" would be misleading.
         let cacheable = !isFiltering
+        // The access epoch this request belongs to (`AuditAccess`): its answer, and its write to the
+        // disk cache, only count while no 401/403 has ended it.
+        let epoch = AuditAccess.epoch
         do {
             let page = try await APIClient.shared.auditLogs(limit: Self.pageSize, offset: 0, action: action,
-                                                            search: trimmedQuery, cache: cacheable)
+                                                            search: trimmedQuery, cache: cacheable, epoch: epoch)
             guard gen == generation else { return }
             let rows = page.logs ?? []
-            shown.loaded(rows, total: page.total, reachedEnd: isLastPage(page, received: rows.count))
+            shown.loaded(rows, total: page.total, reachedEnd: isLastPage(page, received: rows.count), epoch: epoch)
         } catch {
             guard gen == generation else { return }
             // A 401/403 empties the list and the copy on disk (`AuditPageState.reloadFailed`); only a
             // failure where nobody answered falls back to that copy.
-            shown.reloadFailed(error, message: FailureText.text(error)) {
+            shown.reloadFailed(error, epoch: epoch, message: FailureText.text(error)) {
                 guard cacheable, let hit = ResponseCache.decoded(AuditAccess.cacheKey, as: AuditLogsResponse.self)
                 else { return nil }
                 return (hit.value.logs ?? [], hit.value.total, hit.savedAt)
@@ -262,10 +266,11 @@ struct AdminAuditSection: View {
         loadingMore = true
         defer { loadingMore = false }
         let gen = generation
+        let epoch = AuditAccess.epoch
         do {
             let page = try await APIClient.shared.auditLogs(limit: Self.pageSize, offset: logs.count, action: action,
-                                                            search: trimmedQuery, cache: false)
-            guard gen == generation else { return }
+                                                            search: trimmedQuery, cache: false, epoch: epoch)
+            guard gen == generation, AuditAccess.isCurrent(epoch) else { return }
             // A row written between two page fetches shifts every offset by one, so the head of
             // this page can repeat the tail of the last one. Drop what is already on screen.
             let seen = Set(logs.map(\.id))
@@ -276,11 +281,11 @@ struct AdminAuditSection: View {
         } catch {
             // Stop asking rather than spin: the sentinel would fire again on the next layout pass
             // and hammer a server that just failed. Pull to refresh starts over.
-            guard gen == generation else { return }
+            guard gen == generation, AuditAccess.isCurrent(epoch) else { return }
             reachedEnd = true
-            // Refused mid-scroll: nothing already loaded stays either.
-            shown.refreshFailed(error)
-            if shown.denied { opened = nil }
+            // Refused mid-scroll: nothing already loaded stays either, and a quiet refresh already
+            // in flight can no longer bring it back (its epoch is over).
+            accessFailed(error, epoch: epoch)
         }
     }
 
@@ -302,23 +307,25 @@ struct AdminAuditSection: View {
         defer { refreshing = false }
         let gen = generation
         let window = min(max(logs.count, Self.pageSize), Self.liveWindow)
+        let epoch = AuditAccess.epoch
         let page: AuditLogsResponse
         do {
             page = try await APIClient.shared.auditLogs(limit: window, offset: 0, action: action,
-                                                        search: trimmedQuery, cache: !isFiltering)
+                                                        search: trimmedQuery, cache: !isFiltering, epoch: epoch)
         } catch {
             guard gen == generation else { return }
-            shown.refreshFailed(error)
-            if shown.denied { opened = nil; newerWaiting = false }
+            accessFailed(error, epoch: epoch)
             return
         }
-        guard gen == generation else { return }
+        // Started before a 401/403 (from a next page or an open entry) ended its epoch: the answer
+        // is from before the refusal and must not put the list back. The next tick asks again.
+        guard gen == generation, AuditAccess.isCurrent(epoch) else { return }
         let fresh = page.logs ?? []
 
         // What was on screen came off the disk, the first load failed and nothing is, or access was
         // refused and has since come back: the server's answer simply takes its place.
         if cachedFrom != nil || logs.isEmpty || shown.denied {
-            shown.loaded(fresh, total: page.total, reachedEnd: isLastPage(page, received: fresh.count))
+            shown.loaded(fresh, total: page.total, reachedEnd: isLastPage(page, received: fresh.count), epoch: epoch)
             newerWaiting = false
             return
         }
@@ -331,6 +338,13 @@ struct AdminAuditSection: View {
         // Only ever towards "the end": a quiet refresh must not wake the page sentinel back up after
         // a failed page turned it off. A pull to refresh starts over properly.
         if !reachedEnd, let t = total, logs.count >= t { reachedEnd = true }
+    }
+
+    /// A failed quiet read (next page, quiet refresh, the open entry). A 401/403 empties the list and
+    /// the disk copy, ends the access epoch and closes the entry sheet; anything else changes nothing.
+    private func accessFailed(_ error: Error, epoch: Int) {
+        shown.refreshFailed(error, epoch: epoch)
+        if shown.denied { opened = nil; newerWaiting = false }
     }
 
     /// A restore made in the entry sheet, or one the sheet saw happen elsewhere: the row says
@@ -446,6 +460,9 @@ private struct AuditEntrySheet: View {
     let log: AuditLog
     /// The entry went from restorable to restored: here, or — seen by the quiet refresh — elsewhere.
     var onRestored: () -> Void = {}
+    /// Reading the entry failed with the epoch it started in. The list decides: a 401/403 closes this
+    /// sheet, clears the list and removes the disk copy at once (`AdminAuditSection.accessFailed`).
+    var onDenied: (Error, Int) -> Void = { _, _ in }
     /// See AdminAuditSection.
     var controlRoomTabs: Set<String> = []
     var openTab: (String) -> Void = { _ in }
@@ -515,15 +532,38 @@ private struct AuditEntrySheet: View {
 
     private func load() async {
         error = nil
-        do { detail = try await APIClient.shared.auditEntry(id: log.id) }
-        catch { self.error = FailureText.text(error) }
+        let epoch = AuditAccess.epoch
+        do {
+            let fresh = try await APIClient.shared.auditEntry(id: log.id)
+            guard AuditAccess.isCurrent(epoch) else { return }
+            detail = fresh
+        } catch {
+            if AuditAccess.isDenied(error) {
+                detail = nil
+                onDenied(error, epoch)
+            } else {
+                self.error = FailureText.text(error)
+            }
+        }
     }
 
-    /// `load` without a sound: a failure leaves the entry as it is on screen. Skipped while a restore
-    /// is running here — that one reads the entry back itself when it is done.
+    /// `load` without a sound: a failure leaves the entry as it is on screen, except a 401/403, which
+    /// goes to the list (the sheet closes and nothing of the log is kept). Skipped while a restore is
+    /// running here: that one reads the entry back itself when it is done.
     private func refreshQuietly() async {
         guard !restoring else { return }
-        guard let fresh = try? await APIClient.shared.auditEntry(id: log.id), !restoring else { return }
+        let epoch = AuditAccess.epoch
+        let fresh: AuditEntryDetail
+        do {
+            fresh = try await APIClient.shared.auditEntry(id: log.id)
+        } catch {
+            if AuditAccess.isDenied(error) {
+                detail = nil
+                onDenied(error, epoch)
+            }
+            return
+        }
+        guard !restoring, AuditAccess.isCurrent(epoch) else { return }
         let wasRestorable = detail?.restore?.available == true
         detail = fresh
         error = nil

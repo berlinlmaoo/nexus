@@ -2,7 +2,8 @@ import Foundation
 
 // The audit log after the server starts refusing (PR #5: only company-workspace admins may read it).
 // A 401/403 drops the list in memory AND the first page on disk and shows the no-access state; a
-// failure where nobody answered still shows the copy on disk, as before.
+// failure where nobody answered still shows the copy on disk, as before. Answers from requests that
+// started before a refusal (an older access epoch) change nothing and write nothing.
 
 var count = 0
 func check(_ condition: Bool, _ what: String) {
@@ -12,12 +13,12 @@ func check(_ condition: Bool, _ what: String) {
 
 struct Row: Equatable { let id: String }
 let savedRows = [Row(id: "a"), Row(id: "b")]
+let pageBytes = Data(#"{"logs":[{"id":"a"},{"id":"b"}],"total":2}"#.utf8)
 
-/// Writes a first page to the real response cache, the way APIClient.run does after a 200.
-func populateCache() {
-    ResponseCache.save(AuditAccess.cacheKey, Data(#"{"logs":[{"id":"a"},{"id":"b"}],"total":2}"#.utf8))
-    check(ResponseCache.load(AuditAccess.cacheKey) != nil, "cache populated")
-}
+func onDisk() -> Bool { ResponseCache.load(AuditAccess.cacheKey) != nil }
+
+/// A 200 for the first page, the way APIClient.auditLogs stores it: only while its epoch is current.
+func serverWrites(epoch: Int) { AuditAccess.saveIfCurrent(epoch, pageBytes) }
 
 /// What the screen reads back from the disk when a reload fails.
 func cachedPage() -> (logs: [Row], total: Int?, savedAt: Date)? {
@@ -27,9 +28,11 @@ func cachedPage() -> (logs: [Row], total: Int?, savedAt: Date)? {
 
 /// The screen after a good load: rows on screen, the page on disk.
 func loadedState() -> AuditPageState<Row> {
-    populateCache()
+    let e = AuditAccess.epoch
+    serverWrites(epoch: e)
+    check(onDisk(), "cache populated")
     var s = AuditPageState<Row>()
-    s.loaded(savedRows, total: 2, reachedEnd: true)
+    check(s.loaded(savedRows, total: 2, reachedEnd: true, epoch: e), "current answer accepted")
     return s
 }
 
@@ -39,14 +42,14 @@ func assertDenied(_ s: AuditPageState<Row>, _ label: String) {
     check(s.total == nil, "\(label): no total in memory")
     check(s.cachedFrom == nil, "\(label): no offline notice")
     check(s.error == nil, "\(label): not the generic error")
-    check(ResponseCache.load(AuditAccess.cacheKey) == nil, "\(label): first page removed from disk")
+    check(!onDisk(), "\(label): first page removed from disk")
 }
 
 // 1. Cache populated, then a reload gets 403: nothing old is shown or kept, and the cache is not even read.
 do {
     var s = loadedState()
     var cacheRead = false
-    s.reloadFailed(APIError.http(403, "Forbidden"), message: "x") { cacheRead = true; return cachedPage() }
+    s.reloadFailed(APIError.http(403, "Forbidden"), epoch: AuditAccess.epoch, message: "x") { cacheRead = true; return cachedPage() }
     assertDenied(s, "reload 403")
     check(!cacheRead, "reload 403: cache never read")
 }
@@ -54,60 +57,94 @@ do {
 // 2. The same with 401, both as the client throws it (.unauthorized) and as a bare status.
 for failure in [APIError.unauthorized, APIError.http(401, nil)] {
     var s = loadedState()
-    s.reloadFailed(failure, message: "x") { cachedPage() }
+    s.reloadFailed(failure, epoch: AuditAccess.epoch, message: "x") { cachedPage() }
     assertDenied(s, "reload 401")
 }
 
 // 3. Rows on screen, then the 15 s auto-refresh gets 403: the old list does not stay visible.
 do {
     var s = loadedState()
-    s.refreshFailed(APIError.http(403, nil))
+    s.refreshFailed(APIError.http(403, nil), epoch: AuditAccess.epoch)
     assertDenied(s, "auto-refresh 403")
 }
 
 // 4. A first page that came off the disk (offline), then the server comes back with 403.
 do {
-    populateCache()
+    _ = loadedState()
     var s = AuditPageState<Row>()
-    s.reloadFailed(APIError.offline, message: "offline") { cachedPage() }
+    s.reloadFailed(APIError.offline, epoch: AuditAccess.epoch, message: "offline") { cachedPage() }
     check(s.cachedFrom != nil && s.logs == savedRows, "offline copy shown first")
-    s.refreshFailed(APIError.http(403, nil))
+    s.refreshFailed(APIError.http(403, nil), epoch: AuditAccess.epoch)
     assertDenied(s, "offline copy then 403")
 }
 
 // 5. Network failure on reload: the copy on disk is still shown, and kept.
 for failure: Error in [APIError.offline, URLError(.notConnectedToInternet)] {
     var s = loadedState()
-    s.reloadFailed(failure, message: "offline") { cachedPage() }
+    s.reloadFailed(failure, epoch: AuditAccess.epoch, message: "offline") { cachedPage() }
     check(!s.denied, "network reload: not denied")
     check(s.logs == savedRows, "network reload: cached rows shown")
     check(s.cachedFrom != nil, "network reload: offline notice")
-    check(ResponseCache.load(AuditAccess.cacheKey) != nil, "network reload: disk copy kept")
+    check(onDisk(), "network reload: disk copy kept")
 }
 
 // 6. Network or server failure on auto-refresh: the list stays exactly as it was.
 for failure: Error in [APIError.offline, APIError.http(500, nil), APIError.http(404, nil)] {
     var s = loadedState()
-    s.refreshFailed(failure)
+    s.refreshFailed(failure, epoch: AuditAccess.epoch)
     check(!s.denied && s.logs == savedRows && s.total == 2, "refresh failure keeps the list")
-    check(ResponseCache.load(AuditAccess.cacheKey) != nil, "refresh failure keeps the disk copy")
+    check(onDisk(), "refresh failure keeps the disk copy")
 }
 
 // 7. A server error on reload with no copy on disk: the generic error, not the denied state.
 do {
-    AuditAccess.forgetCache()
-    var s = AuditPageState<Row>()
-    s.reloadFailed(APIError.http(500, nil), message: "server") { cachedPage() }
-    check(!s.denied && s.logs.isEmpty && s.error == "server", "500 without cache: error state")
+    var s = loadedState()
+    s.deny()
+    var fresh = AuditPageState<Row>()
+    fresh.reloadFailed(APIError.http(500, nil), epoch: AuditAccess.epoch, message: "server") { cachedPage() }
+    check(!fresh.denied && fresh.logs.isEmpty && fresh.error == "server", "500 without cache: error state")
 }
 
-// 8. Access given back: the next good answer replaces the denied state.
+// 8. Review (a): a quiet refresh is in flight when the next page is refused. The refresh's old 200
+//    arrives afterwards: it writes no cache and changes no state. A request started after the
+//    refusal that succeeds brings the list (and the cache) back.
 do {
     var s = loadedState()
-    s.refreshFailed(APIError.http(403, nil))
-    s.loaded(savedRows, total: 2, reachedEnd: true)
+    let refreshEpoch = AuditAccess.epoch          // the quiet refresh starts
+    let pageEpoch = AuditAccess.epoch             // the next page starts
+    s.refreshFailed(APIError.http(403, nil), epoch: pageEpoch)
+    assertDenied(s, "next page 403")
+    serverWrites(epoch: refreshEpoch)             // the refresh's 200 lands in APIClient.run
+    check(!onDisk(), "stale 200: no cache written")
+    check(!s.loaded(savedRows, total: 2, reachedEnd: true, epoch: refreshEpoch), "stale 200: refused")
+    check(s.denied && s.logs.isEmpty, "stale 200: still denied, no rows")
+    s.reloadFailed(APIError.offline, epoch: refreshEpoch, message: "x") { cachedPage() }
+    check(s.denied && s.error == nil, "stale failure: ignored")
+    s.refreshFailed(APIError.http(403, nil), epoch: refreshEpoch)
+    check(s.denied, "stale 403: still denied")
+
+    let newEpoch = AuditAccess.epoch              // the next tick, after the refusal
+    check(newEpoch != refreshEpoch, "a refusal starts a new epoch")
+    serverWrites(epoch: newEpoch)
+    check(s.loaded(savedRows, total: 2, reachedEnd: true, epoch: newEpoch), "new request accepted")
     check(!s.denied && s.logs == savedRows, "access back: list shows again")
+    check(onDisk(), "access back: cache written again")
+
+    // And an old 403 that arrives after access came back does not take it away again.
+    s.refreshFailed(APIError.http(403, nil), epoch: refreshEpoch)
+    check(!s.denied && s.logs == savedRows && onDisk(), "stale 403 after recovery: ignored")
 }
 
-AuditAccess.forgetCache()
+// 9. Review (b): the open entry's refresh gets 401/403. The sheet hands it to the list
+//    (AdminAuditSection.accessFailed = refreshFailed): list cleared and cache file removed at once,
+//    and the entry's own stale 200 cannot bring anything back.
+for failure in [APIError.http(403, nil), APIError.unauthorized] {
+    var s = loadedState()
+    let entryEpoch = AuditAccess.epoch
+    s.refreshFailed(failure, epoch: entryEpoch)
+    assertDenied(s, "entry refresh denied")
+    check(!AuditAccess.isCurrent(entryEpoch), "entry's epoch is over (its sheet closes, its 200 is ignored)")
+}
+
+AuditAccess.revoke()
 print("Audit access: \(count) checks passed")
