@@ -48,6 +48,11 @@ enum ResponseCache {
         return (v, hit.savedAt)
     }
 
+    /// Drops one stored response, e.g. a page the server has since refused this account.
+    static func remove(_ key: String) {
+        try? FileManager.default.removeItem(at: url(key))
+    }
+
     /// Called on logout: a cached roster or task list must not outlive the session that fetched it.
     static func clearAll() {
         try? FileManager.default.removeItem(at: dir)

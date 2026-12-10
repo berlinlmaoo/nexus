@@ -454,7 +454,10 @@ struct APIClient {
     /// `cache` opts an endpoint into keeping its last good response on disk. Only pass it for
     /// GETs whose data is fine to show a few seconds stale — never for attendance state, which has
     /// to be exact, and never for anything already delivered live over the socket.
+    /// `store` is for a cache whose write has its own condition (the audit log's access epoch): it
+    /// gets the bytes instead of `key`, and decides whether they are written.
     private func run<T: Decodable>(_ req: URLRequest, decode: T.Type, cache key: String? = nil,
+                                   store: ((Data) -> Void)? = nil,
                                    reporting progress: UploadProgress? = nil) async throws -> T {
         let (data, response): (Data, URLResponse)
         do {
@@ -475,6 +478,7 @@ struct APIClient {
             // Only store what decoded cleanly: a cache that can hand back something unreadable is
             // worse than an empty one.
             if let key { ResponseCache.save(key, data) }
+            store?(data)
             return value
         } catch {
             throw APIError.decoding
@@ -1600,19 +1604,18 @@ struct APIClient {
         }
     }
 
-    /// Where the unfiltered first page of the audit log is kept for offline, shared with the screen
-    /// that reads it back.
-    static let auditCacheKey = "audit-first-page"
-
     /// GET /api/audit — one page, newest first. `action` is matched exactly by the route; `search`
     /// is its own case-insensitive match on entity name, entity type and action. `limit` is capped
-    /// at 100 on the server.
-    func auditLogs(limit: Int, offset: Int, action: String?, search: String?, cache: Bool) async throws -> AuditLogsResponse {
+    /// at 100 on the server. `epoch` is the audit access epoch the caller read before asking: the first
+    /// page is written to disk only while it is still current (`AuditAccess.saveIfCurrent`), so an
+    /// answer that arrives after a 401/403 cannot put the log back on disk.
+    func auditLogs(limit: Int, offset: Int, action: String?, search: String?, cache: Bool,
+                   epoch: Int) async throws -> AuditLogsResponse {
         var q = "limit=\(limit)&offset=\(offset)"
         if let action, !action.isEmpty { q += "&action=\(encValue(action))" }
         if let search, !search.isEmpty { q += "&search=\(encValue(search))" }
         return try await run(makeRequest("/api/audit?\(q)"), decode: AuditLogsResponse.self,
-                             cache: cache ? Self.auditCacheKey : nil)
+                             store: cache ? { AuditAccess.saveIfCurrent(epoch, $0) } : nil)
     }
 
     /// GET /api/audit/{id} — one entry with the server's title, field diff and linked details.
