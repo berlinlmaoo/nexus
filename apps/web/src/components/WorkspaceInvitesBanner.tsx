@@ -1,8 +1,6 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
 import { MailOpen } from "lucide-react";
-import { nexusApi } from "@/lib/nexus-api";
-import { MY_INVITATIONS_KEY } from "@/lib/workspace-invitations";
+import { useMyInvitations } from "@/lib/workspace-invitations";
 import { useLang } from "@/lib/lang";
 
 /**
@@ -12,8 +10,7 @@ import { useLang } from "@/lib/lang";
 export function WorkspaceInvitesBanner() {
   const { t, tn } = useLang();
   const { pathname } = useLocation();
-  const q = useQuery({ queryKey: MY_INVITATIONS_KEY, queryFn: nexusApi.myWorkspaceInvitations, retry: false, staleTime: 60_000, refetchOnWindowFocus: true });
-  const list = q.data?.invitations ?? [];
+  const { invitations: list } = useMyInvitations({ banner: true });
   if (list.length === 0 || pathname.startsWith("/invitations")) return null;
   const text = list.length === 1
     ? t("You're invited to join {workspace}.", { workspace: list[0].workspaceName })

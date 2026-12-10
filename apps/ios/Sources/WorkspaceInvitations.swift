@@ -15,8 +15,10 @@ struct MyWorkspaceInvitation: Decodable, Identifiable, Hashable, Sendable {
     let workspaceName: String
     let role: String
     let attendanceRole: String?
-    /// The inviter's hint to leave an empty personal workspace; the invitee decides.
+    /// The inviter's hint to delete an empty personal workspace; the invitee decides.
     let suggestAbsorbPersonalWorkspace: Bool?
+    /// The empty workspaces the invitee may agree to delete on accept (never the inviting one). Nil: older server.
+    let deletableWorkspaces: [NamedWorkspace]?
     let inviter: Inviter
     let createdAt: String?
     let expiresAt: String?
@@ -26,13 +28,20 @@ struct MyWorkspaceInvitations: Decodable, Sendable {
     let invitations: [MyWorkspaceInvitation]
 }
 
+/// A workspace named by id, as the server offers it for deletion and reports it deleted.
+struct NamedWorkspace: Decodable, Hashable, Sendable, Identifiable {
+    let id: String
+    let name: String
+}
+
 /// POST /api/workspaces/invitations/[id]/accept.
 struct AcceptedWorkspaceInvitation: Decodable, Sendable {
     let status: String?
     let workspaceId: String?
     let workspaceName: String?
-    let absorbed: [String]?
-    let kept: [String]?
+    /// The one workspace the person agreed to delete, when it was deleted.
+    let deletedWorkspace: NamedWorkspace?
+    let joinedPrimaryTeam: Bool?
 }
 
 /// GET /api/workspaces/members/invitations: a pending invitation as the inviting side sees it (no phone number).
@@ -52,7 +61,7 @@ struct WorkspaceInvitationRow: Decodable, Identifiable, Hashable, Sendable {
 
     var inviteeName: String {
         if let n = invitee.name?.trimmingCharacters(in: .whitespaces), !n.isEmpty { return n }
-        return invitee.email ?? "—"
+        return invitee.email ?? ""
     }
 }
 
@@ -94,7 +103,15 @@ enum InvitationRefusal: Equatable, Sendable {
     case versionRequired
     /// 403 NOT_WORKSPACE_MEMBER from teams add-member: show the server's sentence.
     case notWorkspaceMember
+    /// 409 DELETE_WORKSPACE_NOT_ELIGIBLE: that workspace can't be deleted. Nothing was accepted or deleted, and the
+    /// invitation is still pending at the same version. Show the server's sentence.
+    case deleteNotEligible
+    /// 400 INVALID_DELETE_WORKSPACE_ID / DELETE_WORKSPACE_ID_REQUIRED (a client bug; nothing happened either).
+    case deleteIdInvalid
     case other
+
+    /// The invitation is still pending as it was: keep it on screen so the person can accept without deleting.
+    var keepsInvitation: Bool { self == .deleteNotEligible || self == .deleteIdInvalid }
 
     static func from(status: Int, json: [String: Any]?) -> InvitationRefusal {
         let code = json?["code"] as? String
@@ -103,7 +120,9 @@ enum InvitationRefusal: Equatable, Sendable {
         case 410: return .expired
         case 400 where code == "VERSION_REQUIRED": return .versionRequired
         case 403 where code == "NOT_WORKSPACE_MEMBER": return .notWorkspaceMember
+        case 400 where code == "INVALID_DELETE_WORKSPACE_ID" || code == "DELETE_WORKSPACE_ID_REQUIRED": return .deleteIdInvalid
         case 409:
+            if code == "DELETE_WORKSPACE_NOT_ELIGIBLE" { return .deleteNotEligible }
             if code == "INVITATION_CHANGED" { return .changed }
             if let s = json?["status"] as? String, ["accepted", "declined", "cancelled"].contains(s) { return .answered(s) }
             return .invalid
@@ -124,19 +143,88 @@ struct WorkspaceInvitationError: Error, Sendable {
 }
 
 enum WorkspaceInvitationRules {
-    /// Accept body: the version the person was shown, and their own absorb choice (only offered with a personal workspace).
-    static func acceptBody(version: Int, absorbOffered: Bool, absorbChecked: Bool) -> [String: Any] {
-        ["version": version, "absorbPersonalWorkspace": absorbOffered && absorbChecked]
+    /// Accept body: the version the person was shown, plus the one workspace they agreed to delete, only when they did.
+    static func acceptBody(version: Int, deleteWorkspaceId: String?) -> [String: Any] {
+        guard let id = deleteWorkspaceId, !id.isEmpty else { return ["version": version] }
+        return ["version": version, "deleteWorkspaceId": id]
     }
 
-    /// After an accept: the server does not switch the active workspace. Unless the person left their personal
-    /// workspace and nothing was kept, the old workspace stays the main one and they are told so.
-    static func oldWorkspaceStaysMain(absorbAsked: Bool, kept: [String]?) -> Bool {
-        !absorbAsked || !(kept ?? []).isEmpty
+    enum DeleteChoice: Equatable { case none, one, many }
+
+    /// Not offered, one toggle, or a pick of one (or none) when several are offered.
+    static func deleteChoice(_ deletable: [NamedWorkspace]?) -> DeleteChoice {
+        switch deletable?.count ?? 0 {
+        case 0: return .none
+        case 1: return .one
+        default: return .many
+        }
+    }
+
+    /// Pre-ticked only when the inviter suggested it AND exactly one workspace is offered.
+    static func initialDeleteChoice(suggested: Bool?, deletable: [NamedWorkspace]?) -> String? {
+        guard suggested == true, let list = deletable, list.count == 1 else { return nil }
+        return list[0].id
+    }
+
+    /// The id to send: only one of the offered workspaces, never a stale choice.
+    static func chosenDeleteId(_ choice: String?, deletable: [NamedWorkspace]?) -> String? {
+        guard let choice, (deletable ?? []).contains(where: { $0.id == choice }) else { return nil }
+        return choice
     }
 
     /// POST /api/workspaces/members: invited (pending) rather than joined.
     static func isPending(_ status: String?) -> Bool { status == "pending" }
 
     static func cancelQuery(version: Int) -> String { "?version=\(version)" }
+
+    /// Re-invite body (POST /api/workspaces/members): the saved role AND attendance role, so a re-invite never
+    /// resets attendance to NONE (the server's default when the field is absent).
+    static func reinviteBody(email: String, role: String, attendanceRole: String?, workspaceId: String) -> [String: Any] {
+        var body: [String: Any] = ["email": email, "role": role, "workspaceId": workspaceId]
+        if let a = attendanceRole, !a.isEmpty { body["attendanceRole"] = a }
+        return body
+    }
+}
+
+/// The signed-in person's invitation list, bound to the account that fetched it. A list from one account is never
+/// shown to another: switching or ending the session clears it, a response that comes back for an older session
+/// is dropped, and a failed load shows no list rather than the previous one.
+struct InvitationListState<Item: Sendable>: Sendable {
+    struct Ticket: Equatable, Sendable { let owner: String; let generation: Int }
+
+    private(set) var owner: String?
+    private(set) var generation = 0
+    private(set) var items: [Item] = []
+    private(set) var loaded = false
+
+    /// What the screen shows for the account that is signed in now: nothing for anybody else.
+    func visible(for current: String?) -> [Item] {
+        guard let current, current == owner else { return [] }
+        return items
+    }
+
+    /// Before a fetch. A different account than the one the list belongs to empties it first.
+    mutating func begin(owner next: String) -> Ticket {
+        if next != owner { reset(); owner = next }
+        return Ticket(owner: next, generation: generation)
+    }
+
+    /// The fetch came back. Ignored when the session moved on meanwhile; a failure (nil) clears the list.
+    @discardableResult
+    mutating func finish(_ ticket: Ticket, _ result: [Item]?) -> Bool {
+        guard ticket.owner == owner, ticket.generation == generation else { return false }
+        items = result ?? []
+        loaded = true
+        return true
+    }
+
+    mutating func remove(where match: (Item) -> Bool) { items.removeAll(where: match) }
+
+    /// Sign-out, sign-in or an identity change: nothing of the old list survives, and every fetch in flight is void.
+    mutating func reset() {
+        owner = nil
+        items = []
+        loaded = false
+        generation += 1
+    }
 }

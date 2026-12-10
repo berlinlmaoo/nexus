@@ -5,22 +5,31 @@ import SwiftUI
 // Home and in Settings, from the `workspace_invite` notification row and its push (`invitationId`), and from a
 // `/invitations?id=` link. The web's page is apps/web/src/routes/_app/invitations.tsx; same wording.
 
-/// The pending invitations, shared by the banners and the screen so one load serves all of them.
+/// The pending invitations, shared by the banners and the screen so one load serves all of them. Bound to the
+/// signed-in account (InvitationListState): AuthStore resets it on sign-out, sign-in and an identity change, a
+/// response for an older session is dropped, and a failed load shows no list rather than the previous one.
 @MainActor
 @Observable
 final class WorkspaceInvitationStore {
     static let shared = WorkspaceInvitationStore()
-    private(set) var invitations: [MyWorkspaceInvitation] = []
-    private(set) var loaded = false
+    private var state = InvitationListState<MyWorkspaceInvitation>()
 
-    /// Quiet on failure: an older server without the route, or no connection, simply shows no banner.
-    func refresh() async {
-        guard let list = try? await APIClient.shared.myWorkspaceInvitations() else { loaded = true; return }
-        invitations = list
-        loaded = true
+    /// The list of the account that is signed in now; empty for anybody else.
+    func invitations(for owner: String?) -> [MyWorkspaceInvitation] { state.visible(for: owner) }
+    func loaded(for owner: String?) -> Bool { owner != nil && owner == state.owner && state.loaded }
+
+    /// Quiet on failure (an older server without the route, or no connection): no list, so no banner.
+    func refresh(owner: String?) async {
+        guard let owner else { state.reset(); return }
+        let ticket = state.begin(owner: owner)
+        let list = try? await APIClient.shared.myWorkspaceInvitations()
+        state.finish(ticket, list)
     }
 
-    func drop(_ id: String) { invitations.removeAll { $0.id == id } }
+    func drop(_ id: String) { state.remove { $0.id == id } }
+
+    /// Sign-out, sign-in or another identity: nothing of the old list survives, and fetches in flight are void.
+    func reset() { state.reset() }
 }
 
 /// What InvitationsView was asked to open: `/invitations?id=<id>` or the push's `invitationId`. Fresh id per tap so
@@ -40,6 +49,10 @@ extension WorkspaceInvitationError: LocalizedError {
         case .answered("declined"): return T("This invitation was already declined.")
         case .answered: return T("This invitation was cancelled.")
         case .invalid: return T("This invitation is no longer valid. Ask for a new one.")
+        case .deleteNotEligible, .deleteIdInvalid:
+            // The server says why that workspace can't be deleted; nothing was accepted or deleted.
+            if let serverMessage, !serverMessage.isEmpty { return T(serverMessage) }
+            return T("That workspace can't be deleted. Nothing changed; you can accept without deleting it.")
         case .notWorkspaceMember, .versionRequired, .other:
             if let serverMessage, !serverMessage.isEmpty { return T(serverMessage) }
             return T("Something went wrong. Try again.")
@@ -56,10 +69,12 @@ func invitationExpiryText(_ iso: String?) -> String? {
 struct InvitationsView: View {
     var focusId: String? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(AuthStore.self) private var auth
+    @Environment(AppRouter.self) private var router
     private let store = WorkspaceInvitationStore.shared
     @State private var loading = true
-    @State private var personal: WorkspaceJoinStatus.Personal?
-    @State private var absorb: [String: Bool] = [:]
+    /// Per invitation: the one workspace the person agreed to delete (nil: none). Unset rows use the initial choice.
+    @State private var deleteChoice: [String: String?] = [:]
     @State private var busy: String?
     @State private var declining: MyWorkspaceInvitation?
     @State private var problem: String?
@@ -68,9 +83,12 @@ struct InvitationsView: View {
     struct Joined: Identifiable {
         let id = UUID()
         let workspace: String
-        let staysMain: Bool
-        let kept: [String]
+        /// The one workspace the person agreed to delete, when the server deleted it.
+        let deleted: String?
     }
+
+    private var owner: String? { auth.session?.userId }
+    private var list: [MyWorkspaceInvitation] { store.invitations(for: owner) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -78,14 +96,14 @@ struct InvitationsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(T("Workspaces that invited you. You join only when you accept."))
                         .font(NXFont.text(13)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
-                    if loading && store.invitations.isEmpty {
+                    if loading && list.isEmpty {
                         ProgressView().tint(NX.violetText).frame(maxWidth: .infinity).padding(.vertical, 24)
-                    } else if store.invitations.isEmpty {
+                    } else if list.isEmpty {
                         EmptyState(icon: "envelope.open", title: T("No pending invitations"),
                                    subtitle: focusId != nil ? T("This invitation was already answered, cancelled or has expired.") : T("When a workspace invites you, it shows up here."),
                                    compact: true)
                     } else {
-                        ForEach(store.invitations) { inv in
+                        ForEach(list) { inv in
                             card(inv).id(inv.id)
                         }
                     }
@@ -114,22 +132,61 @@ struct InvitationsView: View {
         } message: {
             Text(problem ?? "")
         }
-        .alert(T("You joined {name}.").replacingOccurrences(of: "{name}", with: joined?.workspace ?? ""),
+        .alert(T("You joined {workspace}.").replacingOccurrences(of: "{workspace}", with: joined?.workspace ?? ""),
                isPresented: Binding(get: { joined != nil }, set: { if !$0 { finishJoin() } }), presenting: joined) { _ in
             // Dismissing runs the binding's setter, which finishes the join; the button itself does nothing more.
             Button(T("OK"), role: .cancel) {}
         } message: { j in
-            if j.staysMain {
-                if j.kept.isEmpty {
-                    Text(T("Your old workspace stays your main workspace. You have joined {workspace} as well.").replacingOccurrences(of: "{workspace}", with: j.workspace))
-                } else {
-                    Text(T("Your other workspace ({names}) isn't empty, so it stays and is still your main workspace. You have joined {workspace} as well.")
-                        .replacingOccurrences(of: "{names}", with: j.kept.joined(separator: ", "))
-                        .replacingOccurrences(of: "{workspace}", with: j.workspace))
-                }
-            } else {
-                Text(T("{workspace} is now your main workspace.").replacingOccurrences(of: "{workspace}", with: j.workspace))
+            if let deleted = j.deleted {
+                Text(T("{name} was deleted.").replacingOccurrences(of: "{name}", with: deleted))
             }
+        }
+    }
+
+    private func chosenDelete(_ inv: MyWorkspaceInvitation) -> String? {
+        let choice = deleteChoice[inv.id] ?? WorkspaceInvitationRules.initialDeleteChoice(suggested: inv.suggestAbsorbPersonalWorkspace, deletable: inv.deletableWorkspaces)
+        return WorkspaceInvitationRules.chosenDeleteId(choice, deletable: inv.deletableWorkspaces)
+    }
+
+    @ViewBuilder
+    private func deleteControl(_ inv: MyWorkspaceInvitation, disabled: Bool) -> some View {
+        let deletable = inv.deletableWorkspaces ?? []
+        switch WorkspaceInvitationRules.deleteChoice(deletable) {
+        case .none:
+            EmptyView()
+        case .one:
+            Toggle(isOn: Binding(get: { chosenDelete(inv) == deletable[0].id }, set: { deleteChoice[inv.id] = $0 ? deletable[0].id : String?.none })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(T("Also delete my empty workspace “{name}”").replacingOccurrences(of: "{name}", with: deletable[0].name))
+                        .font(NXFont.text(14, .medium)).foregroundStyle(NX.foreground).fixedSize(horizontal: false, vertical: true)
+                    Text(T("Only this workspace, and only if nothing is in it. Your other workspaces stay."))
+                        .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(NX.violet)
+            .disabled(disabled)
+            .padding(12)
+            .background(NX.muted.opacity(0.4), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        case .many:
+            VStack(alignment: .leading, spacing: 6) {
+                Text(T("Also delete one of my empty workspaces"))
+                    .font(NXFont.text(14, .medium)).foregroundStyle(NX.foreground).fixedSize(horizontal: false, vertical: true)
+                Text(T("Pick one, or keep them all. Only that workspace is deleted, and only if nothing is in it."))
+                    .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
+                Picker(T("Also delete one of my empty workspaces"), selection: Binding(get: { chosenDelete(inv) }, set: { deleteChoice[inv.id] = $0 })) {
+                    Text(T("Keep all my workspaces")).tag(String?.none)
+                    ForEach(deletable) { w in
+                        Text(T("Delete “{name}”").replacingOccurrences(of: "{name}", with: w.name)).tag(String?.some(w.id))
+                    }
+                }
+                .pickerStyle(.menu)
+                .tint(NX.violetText)
+                .frame(minHeight: 44)
+            }
+            .disabled(disabled)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(NX.muted.opacity(0.4), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -150,20 +207,7 @@ struct InvitationsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            if let personal {
-                Toggle(isOn: Binding(get: { absorb[inv.id] ?? (inv.suggestAbsorbPersonalWorkspace ?? false) }, set: { absorb[inv.id] = $0 })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(T("Leave my empty personal workspace “{name}”").replacingOccurrences(of: "{name}", with: personal.name ?? ""))
-                            .font(NXFont.text(14, .medium)).foregroundStyle(NX.foreground).fixedSize(horizontal: false, vertical: true)
-                        Text(T("{workspace} becomes your main workspace. It is only removed if nothing is in it; otherwise it stays.").replacingOccurrences(of: "{workspace}", with: inv.workspaceName))
-                            .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .tint(NX.violet)
-                .disabled(isBusy)
-                .padding(12)
-                .background(NX.muted.opacity(0.4), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
+            deleteControl(inv, disabled: isBusy)
             HStack(spacing: 10) {
                 Button { declining = inv } label: {
                     Label(T("Decline"), systemImage: "xmark").frame(maxWidth: .infinity)
@@ -185,29 +229,30 @@ struct InvitationsView: View {
         .nexusCard()
         .overlay {
             if inv.id == focusId {
-                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NX.violet.opacity(0.6), lineWidth: 2)
+                RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(NX.violet.opacity(0.6), lineWidth: 2)
             }
         }
     }
 
     private func load() async {
-        async let status = try? APIClient.shared.workspaceJoinStatus()
-        await store.refresh()
-        // Only an account whose workspaces have nobody else in them has a personal workspace to leave.
-        personal = await status?.personalWorkspace
+        await store.refresh(owner: owner)
         loading = false
     }
 
     private func accept(_ inv: MyWorkspaceInvitation) async {
         busy = inv.id; defer { busy = nil }
-        let absorbAsked = personal != nil && (absorb[inv.id] ?? (inv.suggestAbsorbPersonalWorkspace ?? false))
         do {
-            let r = try await APIClient.shared.acceptWorkspaceInvitation(id: inv.id, version: inv.version, absorbPersonalWorkspace: absorbAsked)
+            let r = try await APIClient.shared.acceptWorkspaceInvitation(id: inv.id, version: inv.version, deleteWorkspaceId: chosenDelete(inv))
             store.drop(inv.id)
-            joined = Joined(workspace: r.workspaceName ?? inv.workspaceName,
-                            staysMain: WorkspaceInvitationRules.oldWorkspaceStaysMain(absorbAsked: absorbAsked, kept: r.kept),
-                            kept: r.kept ?? [])
+            joined = Joined(workspace: r.workspaceName ?? inv.workspaceName, deleted: r.deletedWorkspace?.name)
         } catch {
+            // A workspace that can't be deleted changed nothing: the invitation stays as it is, untoggled, so the
+            // person can accept without deleting it.
+            if let e = error as? WorkspaceInvitationError, e.refusal.keepsInvitation {
+                deleteChoice[inv.id] = String?.none
+                problem = e.errorDescription
+                return
+            }
             fail(error)
         }
     }
@@ -226,17 +271,20 @@ struct InvitationsView: View {
     /// again (never retried by itself); an answered, cancelled or expired one drops out.
     private func fail(_ error: Error) {
         problem = (error as? LocalizedError)?.errorDescription ?? T("Something went wrong. Try again.")
-        Task { await store.refresh() }
+        Task { await store.refresh(owner: owner) }
     }
 
-    /// The server does not switch the active workspace; everything workspace-scoped loads again from what it now picks.
+    /// There is no workspace switch: data comes from every membership. The cached workspace and member data is
+    /// dropped, the viewer reloads, and the person lands on Home with the new workspace in it.
     private func finishJoin() {
         joined = nil
+        ResponseCache.clearAll()
         Task {
             await Viewer.shared.reload()
             NotificationCenter.default.post(name: .nexusWorkspaceChanged, object: nil)
         }
-        if store.invitations.isEmpty { dismiss() }
+        router.go(.dashboard)
+        dismiss()
     }
 }
 
@@ -246,13 +294,15 @@ struct WorkspaceInvitesBanner: View {
     /// Around the banner only when it shows, so an empty one takes no room in the page.
     var insets = EdgeInsets()
     @Environment(AppRouter.self) private var router
+    @Environment(AuthStore.self) private var auth
     private let store = WorkspaceInvitationStore.shared
+    private var list: [MyWorkspaceInvitation] { store.invitations(for: auth.session?.userId) }
 
     var body: some View {
         // A VStack, not a Group: it exists even when empty, so `.task` still runs and the banner can appear.
         VStack(spacing: 0) {
-            if !store.invitations.isEmpty {
-                Button { router.invitationsRequest = NXInvitationsRequest(focusId: store.invitations.count == 1 ? store.invitations[0].id : nil) } label: {
+            if !list.isEmpty {
+                Button { router.invitationsRequest = NXInvitationsRequest(focusId: list.count == 1 ? list[0].id : nil) } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "envelope.open").font(.system(size: 15, weight: .semibold)).foregroundStyle(NX.violetText)
                         Text(text).font(NXFont.text(14)).foregroundStyle(NX.foreground)
@@ -270,14 +320,15 @@ struct WorkspaceInvitesBanner: View {
                 .padding(insets)
             }
         }
-        .task { await store.refresh() }
+        // Refetched whenever the signed-in account changes, so a new account never inherits the old banner.
+        .task(id: auth.session?.userId) { await store.refresh(owner: auth.session?.userId) }
     }
 
     private var text: String {
-        if store.invitations.count == 1 {
-            return T("You're invited to join {workspace}.").replacingOccurrences(of: "{workspace}", with: store.invitations[0].workspaceName)
+        if list.count == 1 {
+            return T("You're invited to join {workspace}.").replacingOccurrences(of: "{workspace}", with: list[0].workspaceName)
         }
-        return T("%d workspace invitations are waiting for you.").replacingOccurrences(of: "%d", with: AppNumber.localInt(store.invitations.count))
+        return T("%d workspace invitations are waiting for you.").replacingOccurrences(of: "%d", with: AppNumber.localInt(list.count))
     }
 }
 

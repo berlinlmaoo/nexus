@@ -891,8 +891,10 @@ export type NexusMyWorkspaceInvitation = {
   role: string;
   attendanceRole: string;
   status: string;
-  /** The inviter's hint to leave an empty personal workspace; the invitee decides. */
+  /** The inviter's hint to delete an empty personal workspace; the invitee decides. */
   suggestAbsorbPersonalWorkspace: boolean;
+  /** The empty workspaces the invitee may agree to delete on accept (never the inviting one). Optional: older servers. */
+  deletableWorkspaces?: Array<{ id: string; name: string }>;
   inviter: { id: string; name: string | null; avatar: string | null };
   createdAt: string;
   expiresAt: string;
@@ -902,8 +904,9 @@ export type NexusAcceptInvitationResult = {
   status: "accepted";
   workspaceId: string;
   workspaceName: string;
-  absorbed: string[];
-  kept: string[];
+  /** The one workspace the person agreed to delete, when it was deleted. */
+  deletedWorkspace?: { id: string; name: string } | null;
+  joinedPrimaryTeam?: boolean;
 };
 
 /** GET /api/workspaces/members/invitations: a pending invitation as the inviting side sees it (no phone). */
@@ -2924,9 +2927,10 @@ export const nexusApi = {
   /** The signed-in person's own pending invitations to join a workspace (expired ones are left out). */
   myWorkspaceInvitations: () => apiFetch<{ invitations: NexusMyWorkspaceInvitation[] }>(invitationPaths.mine),
   /** `version`: the version of the invitation the person was shown (409 INVITATION_CHANGED when it moved since).
-   *  `absorbPersonalWorkspace`: the invitee's own choice to leave their empty personal workspace. 409 already
-   *  answered or no longer valid, 410 expired, 404 not theirs. */
-  acceptWorkspaceInvitation: (id: string, payload: { version: number; absorbPersonalWorkspace?: boolean }) =>
+   *  `deleteWorkspaceId`: the one workspace from `deletableWorkspaces` the invitee agreed to delete, only when they
+   *  did (409 DELETE_WORKSPACE_NOT_ELIGIBLE: nothing accepted or deleted). 409 already answered or no longer valid,
+   *  410 expired, 404 not theirs. */
+  acceptWorkspaceInvitation: (id: string, payload: { version: number; deleteWorkspaceId?: string }) =>
     apiFetch<NexusAcceptInvitationResult>(invitationPaths.accept(id), { method: "POST", body: JSON.stringify(payload) }),
   declineWorkspaceInvitation: (id: string, version: number) =>
     apiFetch<{ status: "declined" }>(invitationPaths.decline(id), { method: "POST", body: JSON.stringify({ version }) }),

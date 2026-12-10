@@ -392,7 +392,7 @@ enum NotificationTarget: Hashable {
     case legalRequest(String)
     /// A request on the Legal board — `/legal?tab=requests&request=<id>` (legal_request_new, Legal members).
     case legalBoard(String)
-    /// Workspace invitations to answer — `/invitations?id=<id>` (workspace_invite, owner 9 Dec 2026). A sheet.
+    /// Workspace invitations to answer: `/invitations?id=<id>` (workspace_invite, owner 9 Dec 2026). A sheet.
     case workspaceInvitation(String?)
 
     /// The screen that owns the record, for the router to walk to before the screen claims it.

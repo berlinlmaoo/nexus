@@ -145,7 +145,7 @@ struct WorkspaceMembersCard: View {
         pendingBusy = inv.id; defer { pendingBusy = nil }
         err = nil; inviteNotice = nil
         do {
-            let res = try await APIClient.shared.inviteWorkspaceMember(email: email, role: inv.role, workspaceId: workspaceId)
+            let res = try await APIClient.shared.reinviteWorkspaceMember(inv, email: email, workspaceId: workspaceId)
             inviteNotice = res.emailSent == false
                 ? InviteNotice(text: String(format: T("The invitation to %@ is saved, but the email couldn't be sent. Ask them to open NEXUS to accept it."), email), emailFailed: true)
                 : InviteNotice(text: String(format: T("Invitation sent again to %@"), email), emailFailed: false)

@@ -1259,18 +1259,28 @@ struct APIClient {
                                                                    "absorbPersonalWorkspace": absorbPersonalWorkspace])
         return try await run(req, decode: WorkspaceInviteResponse.self)
     }
+    /// Re-invite from the pending list: the saved role and attendance role go back unchanged (an absent attendance
+    /// role would be saved as NONE).
+    func reinviteWorkspaceMember(_ inv: WorkspaceInvitationRow, email: String, workspaceId: String) async throws -> WorkspaceInviteResponse {
+        var req = makeRequest("/api/workspaces/members", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: WorkspaceInvitationRules.reinviteBody(
+            email: email, role: inv.role, attendanceRole: inv.attendanceRole, workspaceId: workspaceId))
+        return try await run(req, decode: WorkspaceInviteResponse.self)
+    }
     // MARK: Workspace invitations (owner, 9 Dec 2026)
 
     /// The signed-in person's own pending invitations (expired ones are left out).
     func myWorkspaceInvitations() async throws -> [MyWorkspaceInvitation] {
         try await run(makeRequest("/api/workspaces/invitations"), decode: MyWorkspaceInvitations.self).invitations
     }
-    /// `version`: the one the person was shown (409 INVITATION_CHANGED when it moved since). `absorbPersonalWorkspace`
-    /// is the invitee's own choice; the server only removes a personal workspace with nothing in it.
-    func acceptWorkspaceInvitation(id: String, version: Int, absorbPersonalWorkspace: Bool) async throws -> AcceptedWorkspaceInvitation {
+    /// `version`: the one the person was shown (409 INVITATION_CHANGED when it moved since). `deleteWorkspaceId`: the
+    /// one workspace from `deletableWorkspaces` the invitee agreed to delete, nil otherwise (409
+    /// DELETE_WORKSPACE_NOT_ELIGIBLE: nothing accepted or deleted).
+    func acceptWorkspaceInvitation(id: String, version: Int, deleteWorkspaceId: String?) async throws -> AcceptedWorkspaceInvitation {
         var req = makeRequest("/api/workspaces/invitations/\(NativeAPI.escape(id))/accept", method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: WorkspaceInvitationRules.acceptBody(version: version, absorbOffered: true, absorbChecked: absorbPersonalWorkspace))
+        req.httpBody = try JSONSerialization.data(withJSONObject: WorkspaceInvitationRules.acceptBody(version: version, deleteWorkspaceId: deleteWorkspaceId))
         return try await runInvitation(req, decode: AcceptedWorkspaceInvitation.self)
     }
     func declineWorkspaceInvitation(id: String, version: Int) async throws {

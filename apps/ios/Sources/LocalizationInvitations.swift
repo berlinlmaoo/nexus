@@ -24,7 +24,6 @@ extension AppLanguage {
         "Invitation sent": "Undangan terkirim",
         "Invited by {name}": "Diundang oleh {name}",
         "Keep it": "Biarkan",
-        "Leave my empty personal workspace “{name}”": "Tinggalkan workspace pribadi saya yang kosong “{name}”",
         "No pending invitations": "Tidak ada undangan",
         "Pending invitations": "Undangan tertunda",
         "Re-invite": "Undang lagi",
@@ -46,15 +45,21 @@ extension AppLanguage {
         "Workspaces that invited you. You join only when you accept.": "Workspace yang mengundang kamu. Kamu baru bergabung setelah menerima.",
         "You won't join. They can invite you again later.": "Kamu tidak akan bergabung. Mereka bisa mengundang kamu lagi nanti.",
         "You're invited to join {workspace}.": "Kamu diundang bergabung ke {workspace}.",
-        "Your old workspace stays your main workspace. You have joined {workspace} as well.": "Workspace lama kamu tetap jadi workspace utama. Kamu juga sudah bergabung ke {workspace}.",
-        "Your other workspace ({names}) isn't empty, so it stays and is still your main workspace. You have joined {workspace} as well.": "Workspace kamu yang lain ({names}) tidak kosong, jadi tetap ada dan masih jadi workspace utama. Kamu juga sudah bergabung ke {workspace}.",
         "expires {date}": "berlaku sampai {date}",
         "{name} invited as Staff, joins after accepting": "{name} diundang sebagai Staff, bergabung setelah menerima",
         "{name} invited you as {role}.": "{name} mengundang kamu sebagai {role}.",
         "{name} is not in this workspace yet, so an invitation was sent. Add them to the team after they accept.": "{name} belum ada di workspace ini, jadi undangan dikirim. Tambahkan ke tim setelah dia menerima.",
-        "{workspace} becomes your main workspace. It is only removed if nothing is in it; otherwise it stays.": "{workspace} jadi workspace utama kamu. Workspace pribadi hanya dihapus kalau isinya kosong; kalau tidak, tetap ada.",
-        "{workspace} is now your main workspace.": "{workspace} sekarang jadi workspace utama kamu.",
         // The server's own sentences, shown as they come (teams add-member 403 NOT_WORKSPACE_MEMBER).
         "Only One Above All / BoD can invite people who are not in this workspace yet. They must accept before they can join a team.": "Hanya One Above All / BoD yang bisa mengundang orang yang belum ada di workspace ini. Mereka harus menerima dulu sebelum bisa masuk tim.",
+        // Delete on accept (PR #8 round 4) and the landing after accept.
+        "You joined {workspace}.": "Kamu sudah bergabung ke {workspace}.",
+        "{name} was deleted.": "{name} sudah dihapus.",
+        "Also delete my empty workspace “{name}”": "Sekalian hapus workspace kosong saya “{name}”",
+        "Only this workspace, and only if nothing is in it. Your other workspaces stay.": "Hanya workspace ini, dan hanya kalau isinya kosong. Workspace kamu yang lain tetap ada.",
+        "Also delete one of my empty workspaces": "Sekalian hapus salah satu workspace kosong saya",
+        "Pick one, or keep them all. Only that workspace is deleted, and only if nothing is in it.": "Pilih satu, atau simpan semuanya. Hanya workspace itu yang dihapus, dan hanya kalau isinya kosong.",
+        "Keep all my workspaces": "Simpan semua workspace saya",
+        "Delete “{name}”": "Hapus “{name}”",
+        "That workspace can't be deleted. Nothing changed; you can accept without deleting it.": "Workspace itu tidak bisa dihapus. Tidak ada yang berubah; kamu bisa menerima tanpa menghapusnya.",
     ]
 }
