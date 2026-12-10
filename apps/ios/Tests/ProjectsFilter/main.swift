@@ -20,12 +20,19 @@ let loop: [String: String?] = ["a": "b", "b": "a"]
 check(L.shownFolderIds(filterActive: true, parentOf: loop, matchingFolderIds: ["a"]) == ["a", "b"], "a cycle ends")
 
 // "No folder": filter result and drop target (Argus, PR #12).
-check(!L.showsUnfiledRow(hasFolders: false, filterActive: false, unfiledMatches: 3, dragActive: true), "no folders, no target")
-check(L.showsUnfiledRow(hasFolders: true, filterActive: false, unfiledMatches: 0, dragActive: false), "unfiltered keeps it")
-check(L.showsUnfiledRow(hasFolders: true, filterActive: true, unfiledMatches: 2, dragActive: false), "filtered with matches")
-check(!L.showsUnfiledRow(hasFolders: true, filterActive: true, unfiledMatches: 0, dragActive: false),
+check(!L.showsUnfiledRow(hasFolders: false, filterActive: false, matches: 3, unfiledMatches: 3, dragActive: true), "no folders, no target")
+check(L.showsUnfiledRow(hasFolders: true, filterActive: false, matches: 1, unfiledMatches: 0, dragActive: false), "unfiltered keeps it")
+check(L.showsUnfiledRow(hasFolders: true, filterActive: true, matches: 2, unfiledMatches: 2, dragActive: false), "filtered with matches")
+check(!L.showsUnfiledRow(hasFolders: true, filterActive: true, matches: 1, unfiledMatches: 0, dragActive: false),
       "filtered, no unfiled match, no drag: hidden")
-check(L.showsUnfiledRow(hasFolders: true, filterActive: true, unfiledMatches: 0, dragActive: true),
+check(L.showsUnfiledRow(hasFolders: true, filterActive: true, matches: 1, unfiledMatches: 0, dragActive: true),
       "the only match sits in a folder: the target is there during the drag")
+// Zero matches: the empty state stands alone, even while iOS < 27 reports every moment as a drag (Apollo, R-27).
+check(!L.showsUnfiledRow(hasFolders: true, filterActive: true, matches: 0, unfiledMatches: 0, dragActive: true),
+      "filtered, zero matches, drag reported: hidden under the empty state")
+check(!L.showsUnfiledRow(hasFolders: true, filterActive: true, matches: 0, unfiledMatches: 0, dragActive: false),
+      "filtered, zero matches: hidden")
+check(L.showsUnfiledRow(hasFolders: true, filterActive: false, matches: 0, unfiledMatches: 0, dragActive: false),
+      "no filter and no projects: the target stays")
 
 print("Projects filter: \(checks) checks passed")

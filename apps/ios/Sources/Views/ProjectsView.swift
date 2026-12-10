@@ -310,7 +310,7 @@ struct ProjectsView: View {
                     // Only worth a target once there are folders to take things out of; under a filter,
                     // when a matching project has no folder, or while something is being dragged.
                     if ProjectsFilterLogic.showsUnfiledRow(hasFolders: !folders.isEmpty, filterActive: filterActive,
-                                                           unfiledMatches: ungrouped.count, dragActive: dragTargetNeeded) {
+                                                           matches: visibleProjects.count, unfiledMatches: ungrouped.count, dragActive: dragTargetNeeded) {
                         UnfiledDropZone(isEmpty: ungrouped.isEmpty, count: ungrouped.count,
                                         isExpanded: !collapsed.contains(UnfiledDropZone.collapseKey),
                                         onToggle: {

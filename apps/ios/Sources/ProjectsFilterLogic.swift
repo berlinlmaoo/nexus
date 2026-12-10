@@ -32,9 +32,12 @@ enum ProjectsFilterLogic {
 
     /// Whether the "No folder" row is drawn. It is a filter result (the matching projects without a folder)
     /// and a drop target (drag a project out of its folder). Under a filter it shows when it has matches,
-    /// and during a drag so the only matching project can still be dragged out of its folder.
-    static func showsUnfiledRow(hasFolders: Bool, filterActive: Bool, unfiledMatches: Int, dragActive: Bool) -> Bool {
+    /// and during a drag so the only matching project can still be dragged out of its folder. With nothing
+    /// matching there is nothing to drag, so it stays hidden under the empty state.
+    /// - Parameter matches: every project the filter lets through, in a folder or not.
+    static func showsUnfiledRow(hasFolders: Bool, filterActive: Bool, matches: Int, unfiledMatches: Int, dragActive: Bool) -> Bool {
         guard hasFolders else { return false }
-        return !filterActive || unfiledMatches > 0 || dragActive
+        guard filterActive else { return true }
+        return unfiledMatches > 0 || (dragActive && matches > 0)
     }
 }
