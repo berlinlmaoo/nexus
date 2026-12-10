@@ -13,7 +13,9 @@ import { WORKSPACE_HIERARCHY } from '@/lib/rbac'
 import { isLikelyPhoneNumber, normalizeIndonesianPhoneNumber } from '@/lib/phone-number'
 import { Prisma } from '@/generated/prisma/client'
 import { canonicalEmail } from '@/lib/email-auth'
-import { sendEmail, workspaceAddedEmail, workspaceInviteNewUserEmail } from '@/lib/email'
+import { sendEmail, workspaceInviteNewUserEmail } from '@/lib/email'
+import { checkRateLimitByKey, rateLimitResponse } from '@/lib/rate-limit'
+import { INVITE_RATE_LIMIT, inviteExistingAccount } from '@/lib/workspace-invitations'
 import type { WorkspaceRole } from '@/generated/prisma/client'
 import { syncUserRoomsSafe } from '@/lib/chat-membership'
 import { pipelineFlags } from '@/lib/pipeline-access'
@@ -257,6 +259,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Enter a valid email address' }, { status: 400 })
     }
 
+    // Per inviter, across every workspace: an invitation now notifies and emails someone, so it must not be a way
+    // to spam every account on the server.
+    const rl = checkRateLimitByKey('workspace-invite', session.user.id, INVITE_RATE_LIMIT)
+    if (!rl.allowed) return rateLimitResponse(rl.resetAt)
+
     // Case-insensitive, like sign-up and password reset: older rows were stored as typed.
     let user = await prisma.user.findFirst({ where: { email: { equals: inviteEmail, mode: 'insensitive' } } })
     let accountCreated = false
@@ -283,6 +290,48 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'User is already a workspace member' }, { status: 409 })
     }
 
+    const workspaceName = currentMember.workspace?.name || 'a workspace'
+
+    if (!accountCreated) {
+      // An EXISTING account is only invited (security fix, owner 9 Dec 2026). It becomes a member when its owner
+      // accepts (POST /api/workspaces/invitations/[id]/accept). Until then: no WorkspaceMember row, so no phone
+      // number in GET members, no shared-workspace DM, no workspace absorption. absorbPersonalWorkspace is kept
+      // only as a suggestion the invitee may take when accepting. One row per (workspace, invitee): re-inviting
+      // refreshes the role, the inviter and the expiry.
+      const { invitation, emailSent } = await inviteExistingAccount({
+        workspace: { id: currentMember.workspaceId, name: workspaceName },
+        invitee: user,
+        inviterId: session.user.id,
+        role: effectiveRole,
+        attendanceRole,
+        absorbPersonalWorkspace: absorbPersonalWorkspace === true,
+        request: req,
+        via: 'workspace-members',
+      })
+
+      // Same status and keys as before so released apps keep decoding it; `member` is null because nobody joined.
+      return NextResponse.json({
+        status: 'pending',
+        member: null,
+        invitation: {
+          id: invitation.id,
+          version: invitation.version,
+          status: invitation.status,
+          role: invitation.role,
+          attendanceRole: invitation.attendanceRole,
+          invitee: { id: user.id, name: user.name, email: user.email, avatar: user.avatar ?? null },
+          createdAt: invitation.createdAt,
+          expiresAt: invitation.expiresAt,
+        },
+        absorbed: [] as string[],
+        kept: [] as string[],
+        emailSent,
+        accountCreated: false,
+      }, { status: 201 })
+    }
+
+    // A brand-new placeholder account (nobody owned it a moment ago): joins directly, as before. Its owner proves
+    // the inbox through the set-your-password link in the email before they can sign in at all.
     const newMember = await prisma.workspaceMember.create({
       data: {
         userId: user.id,
@@ -291,54 +340,14 @@ export async function POST(req: NextRequest) {
         attendanceRole,
       },
       include: {
-        user: { select: { id: true, name: true, email: true, avatar: true, phoneNumber: true } },
+        user: { select: { id: true, name: true, email: true, avatar: true } },
       },
     })
-
-    // Akun yang mendaftar TANPA kode workspace tidak berakhir "tanpa workspace" — register/verify
-    // membuatkan workspace pribadi ("Kevan's workspace", dia One Above All di situ). Dan setiap
-    // jalur yang memilih workspace aktif memakai joinedAt tertua, jadi menambahkannya ke sini saja
-    // TIDAK mengubah apa pun yang dia lihat: dia tetap mendarat di workspace pribadinya.
-    //
-    // Karena itu "masukkan" harus MEMINDAHKAN: workspace pribadi yang kosong (anggotanya cuma dia,
-    // tanpa project/tim/absensi/vault) dihapus sekalian. Yang tidak kosong dibiarkan, dan
-    // disebutkan di respons supaya admin tahu orang itu masih punya dua rumah.
-    const absorbed: string[] = []
-    const kept: string[] = []
-    if (absorbPersonalWorkspace === true) {
-      const others = await prisma.workspaceMember.findMany({
-        where: { userId: user.id, workspaceId: { not: currentMember.workspaceId } },
-        select: {
-          id: true,
-          workspace: {
-            select: {
-              id: true, name: true,
-              _count: { select: { members: true, projects: true, teams: true, attendanceRecords: true, vaultItems: true } },
-            },
-          },
-        },
-      })
-      for (const o of others) {
-        const c = o.workspace._count
-        const empty = c.members === 1 && c.projects === 0 && c.teams === 0 && c.attendanceRecords === 0 && c.vaultItems === 0
-        if (!empty) { kept.push(o.workspace.name); continue }
-        try {
-          await prisma.workspace.delete({ where: { id: o.workspace.id } })
-          absorbed.push(o.workspace.name)
-        } catch (e) {
-          // Ada anak tabel tanpa cascade. Lepaskan keanggotaannya saja — cukup untuk membuat
-          // workspace ini jadi rumahnya, karena tidak ada keanggotaan lain yang lebih tua.
-          console.error("[members] gagal menghapus workspace pribadi, lepas keanggotaan saja", o.workspace.id, e)
-          await prisma.workspaceMember.delete({ where: { id: o.id } })
-          absorbed.push(o.workspace.name)
-        }
-      }
-    }
 
     // Back into the project rooms of this workspace's projects they are (still) a member of.
     await syncUserRoomsSafe(user.id, "workspace-member-added")
 
-    logAudit({ action: "create", entityType: "workspace_member", entityId: newMember.id, entityName: inviteEmail, userId: session.user.id, request: req, metadata: { role, attendanceRole, workspaceId: currentMember.workspaceId, ...(absorbed.length ? { absorbedWorkspaces: absorbed } : {}), ...(kept.length ? { keptWorkspaces: kept } : {}) } })
+    logAudit({ action: "create", entityType: "workspace_member", entityId: newMember.id, entityName: inviteEmail, userId: session.user.id, request: req, metadata: { role, attendanceRole, workspaceId: currentMember.workspaceId, accountCreated: true } })
 
     // Tell the person. Before this, a new address got a placeholder account nobody could sign in to
     // and no email at all; sign-up then refused them with "already exists" and they were stuck.
@@ -348,11 +357,8 @@ export async function POST(req: NextRequest) {
     try {
       const inviter = await prisma.user.findUnique({ where: { id: session.user.id }, select: { name: true, email: true } })
       const inviterName = inviter?.name?.trim() || inviter?.email || 'Someone'
-      const workspaceName = currentMember.workspace?.name || 'a workspace'
       const recipientEmail = newMember.user.email
-      const payload = accountCreated
-        ? workspaceInviteNewUserEmail({ recipientName: newMember.user.name, recipientEmail, inviterName, workspaceName })
-        : workspaceAddedEmail({ recipientName: newMember.user.name, inviterName, workspaceName })
+      const payload = workspaceInviteNewUserEmail({ recipientName: newMember.user.name, recipientEmail, inviterName, workspaceName })
       emailSent = await sendEmail({ ...payload, to: recipientEmail })
       if (!emailSent) console.error('[members] invite email NOT sent to', recipientEmail)
     } catch (e) {
@@ -360,6 +366,7 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({
+      status: 'member',
       member: {
         id: newMember.id,
         userId: newMember.user.id,
@@ -370,8 +377,8 @@ export async function POST(req: NextRequest) {
         attendanceRole: newMember.attendanceRole,
         joinedAt: newMember.joinedAt,
       },
-      absorbed,
-      kept,
+      absorbed: [] as string[],
+      kept: [] as string[],
       emailSent,
       accountCreated,
     }, { status: 201 })

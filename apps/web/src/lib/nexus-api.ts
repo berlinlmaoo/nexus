@@ -1,4 +1,5 @@
 import { getLang, t } from "@/lib/lang";
+import { invitationPaths } from "@/lib/invitation-outcome";
 import type { CalItem, CalItemsResponse, CalRules, CalStructure } from "@/lib/calendar/core";
 
 export type NexusUser = {
@@ -864,6 +865,70 @@ export function canEditTier(viewerRole: string | null | undefined, targetRole: s
   if (t < 3) return false;
   return t === 4 || ORG_HIERARCHY[targetRole ?? ""] < t;
 }
+
+/** POST /api/workspaces/members. */
+export type NexusWorkspaceInviteResult = {
+  status?: "pending" | "member";
+  member: NexusWorkspaceMember | null;
+  invitation?: {
+    id: string; version: number; status: string; role: string; attendanceRole: string;
+    invitee: { id: string; name: string | null; email: string; avatar: string | null };
+    createdAt: string; expiresAt: string;
+  };
+  absorbed?: string[];
+  kept?: string[];
+  emailSent?: boolean;
+  accountCreated?: boolean;
+};
+
+/** GET /api/workspaces/invitations: one of the viewer's own pending invitations. */
+export type NexusMyWorkspaceInvitation = {
+  id: string;
+  /** Sent back on accept / decline: the server refuses an answer to a version the person never saw. */
+  version: number;
+  workspaceId: string;
+  workspaceName: string;
+  role: string;
+  attendanceRole: string;
+  status: string;
+  /** The inviter's hint to delete an empty personal workspace; the invitee decides. */
+  suggestAbsorbPersonalWorkspace: boolean;
+  /** The empty workspaces the invitee may agree to delete on accept (never the inviting one). Optional: older servers. */
+  deletableWorkspaces?: Array<{ id: string; name: string }>;
+  inviter: { id: string; name: string | null; avatar: string | null };
+  createdAt: string;
+  expiresAt: string;
+};
+
+export type NexusAcceptInvitationResult = {
+  status: "accepted";
+  workspaceId: string;
+  workspaceName: string;
+  /** The one workspace the person agreed to delete, when it was deleted. */
+  deletedWorkspace?: { id: string; name: string } | null;
+  joinedPrimaryTeam?: boolean;
+};
+
+/** GET /api/workspaces/members/invitations: a pending invitation as the inviting side sees it (no phone). */
+export type NexusWorkspaceInvitation = {
+  id: string;
+  /** Sent back on cancel (?version=). */
+  version: number;
+  status: string;
+  expired: boolean;
+  role: string;
+  attendanceRole: string;
+  invitee: { id: string; name: string | null; email: string; avatar: string | null };
+  inviter: { id: string; name: string | null; avatar: string | null };
+  createdAt: string;
+  expiresAt: string;
+};
+
+/** POST /api/teams add-member. */
+export type NexusTeamAddMemberResult = {
+  added?: number;
+  invited?: Array<{ id: string; name: string | null; email: string; avatar: string | null; invitationId: string; expiresAt: string }>;
+};
 
 export type NexusWorkspaceMember = {
   id: string;
@@ -2856,7 +2921,24 @@ export const nexusApi = {
   inviteWorkspaceMember: (payload: { email: string; role?: OrgRole; attendanceRole?: string; workspaceId?: string; absorbPersonalWorkspace?: boolean }) =>
     // emailSent: false = member added but the notification email didn't go out (tell the admin).
     // accountCreated: true = no account existed; the invitee sets a password via /forgot-password.
-    apiFetch<{ member: NexusWorkspaceMember; absorbed?: string[]; kept?: string[]; emailSent?: boolean; accountCreated?: boolean }>("/api/workspaces/members", { method: "POST", body: JSON.stringify(payload) }),
+    // status "pending": an existing account only got an invitation and joins after accepting (member is null).
+    // status "member" (or missing, older server): a new account that joined directly.
+    apiFetch<NexusWorkspaceInviteResult>("/api/workspaces/members", { method: "POST", body: JSON.stringify(payload) }),
+  /** The signed-in person's own pending invitations to join a workspace (expired ones are left out). */
+  myWorkspaceInvitations: () => apiFetch<{ invitations: NexusMyWorkspaceInvitation[] }>(invitationPaths.mine),
+  /** `version`: the version of the invitation the person was shown (409 INVITATION_CHANGED when it moved since).
+   *  `deleteWorkspaceId`: the one workspace from `deletableWorkspaces` the invitee agreed to delete, only when they
+   *  did (409 DELETE_WORKSPACE_NOT_ELIGIBLE: nothing accepted or deleted). 409 already answered or no longer valid,
+   *  410 expired, 404 not theirs. */
+  acceptWorkspaceInvitation: (id: string, payload: { version: number; deleteWorkspaceId?: string }) =>
+    apiFetch<NexusAcceptInvitationResult>(invitationPaths.accept(id), { method: "POST", body: JSON.stringify(payload) }),
+  declineWorkspaceInvitation: (id: string, version: number) =>
+    apiFetch<{ status: "declined" }>(invitationPaths.decline(id), { method: "POST", body: JSON.stringify({ version }) }),
+  /** Pending invitations of a workspace (One Above All / BoD only; 403 below). */
+  workspaceInvitations: (workspaceId?: string) =>
+    apiFetch<{ workspaceId: string; invitations: NexusWorkspaceInvitation[] }>(invitationPaths.ofWorkspace(workspaceId)),
+  cancelWorkspaceInvitation: (id: string, version: number) =>
+    apiFetch<{ status: "cancelled" }>(invitationPaths.cancel(id, version), { method: "DELETE" }),
   updateWorkspaceMember: (payload: { memberId: string; role?: OrgRole; attendanceRole?: string; attendanceViewAll?: boolean; workspaceId?: string; attendanceShiftStartTime?: string | null; attendanceShiftEndTime?: string | null; attendanceShiftByDay?: Record<string, { start: string; end: string }> | null; phoneNumber?: string | null; flexiTimeEnabled?: boolean; noGeofenceMode?: boolean; approverId?: string | null; restDays?: number[] }) =>
     apiFetch<{ member: NexusWorkspaceMember; orphaned?: Array<{ id: string; name: string | null }> }>("/api/workspaces/members", { method: "PATCH", body: JSON.stringify(payload) }),
   /** Seluruh Bagan Approval dalam satu panggilan. BoD saja. */
@@ -3394,7 +3476,8 @@ export const nexusApi = {
   deleteTeam: (teamId: string) => apiFetch<{ deleted?: boolean }>("/api/teams", { method: "POST", body: JSON.stringify({ action: "delete-team", teamId }) }),
   renameTeam: (teamId: string, name: string) => apiFetch<NexusTeam>("/api/teams", { method: "POST", body: JSON.stringify({ action: "rename-team", teamId, name }) }),
   reorderTeam: (teamId: string, position: number) => apiFetch<NexusTeam>("/api/teams", { method: "POST", body: JSON.stringify({ action: "reorder-team", teamId, position }) }),
-  addTeamMember: (teamId: string, userId: string) => apiFetch<unknown>("/api/teams", { method: "POST", body: JSON.stringify({ action: "add-member", teamId, userId }) }),
+  // `invited`: accounts outside the team's workspace got a workspace invitation instead (not added to the team).
+  addTeamMember: (teamId: string, userId: string) => apiFetch<NexusTeamAddMemberResult>("/api/teams", { method: "POST", body: JSON.stringify({ action: "add-member", teamId, userId }) }),
   removeTeamMember: (teamId: string, userId: string) => apiFetch<unknown>("/api/teams", { method: "POST", body: JSON.stringify({ action: "remove-member", teamId, userId }) }),
   linkTeamProject: (teamId: string, projectId: string) => apiFetch<unknown>("/api/teams", { method: "POST", body: JSON.stringify({ action: "link-project", teamId, projectId }) }),
   unlinkTeamProject: (teamId: string, projectId: string) => apiFetch<unknown>("/api/teams", { method: "POST", body: JSON.stringify({ action: "unlink-project", teamId, projectId }) }),

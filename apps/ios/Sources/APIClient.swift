@@ -1124,9 +1124,15 @@ struct APIClient {
         return true
     }
 
+    /// Someone outside the team's workspace is only invited to the workspace, not added to the team (owner, 9 Dec
+    /// 2026): `invited` names them. A Manager gets 403 NOT_WORKSPACE_MEMBER, thrown as WorkspaceInvitationError so
+    /// the server's sentence is shown.
     @discardableResult
-    func teamAddMember(teamId: String, userId: String) async throws -> Bool {
-        try await teamAction(["action": "add-member", "teamId": teamId, "userId": userId])
+    func teamAddMember(teamId: String, userId: String) async throws -> TeamAddMemberResponse {
+        var req = makeRequest("/api/teams", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["action": "add-member", "teamId": teamId, "userId": userId])
+        return try await runInvitation(req, decode: TeamAddMemberResponse.self)
     }
 
     @discardableResult
@@ -1253,6 +1259,68 @@ struct APIClient {
                                                                    "absorbPersonalWorkspace": absorbPersonalWorkspace])
         return try await run(req, decode: WorkspaceInviteResponse.self)
     }
+    /// Re-invite from the pending list: the saved role and attendance role go back unchanged (an absent attendance
+    /// role would be saved as NONE).
+    func reinviteWorkspaceMember(_ inv: WorkspaceInvitationRow, email: String, workspaceId: String) async throws -> WorkspaceInviteResponse {
+        var req = makeRequest("/api/workspaces/members", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: WorkspaceInvitationRules.reinviteBody(
+            email: email, role: inv.role, attendanceRole: inv.attendanceRole, workspaceId: workspaceId))
+        return try await run(req, decode: WorkspaceInviteResponse.self)
+    }
+    // MARK: Workspace invitations (owner, 9 Dec 2026)
+
+    /// The signed-in person's own pending invitations (expired ones are left out).
+    func myWorkspaceInvitations() async throws -> [MyWorkspaceInvitation] {
+        try await run(makeRequest("/api/workspaces/invitations"), decode: MyWorkspaceInvitations.self).invitations
+    }
+    /// `version`: the one the person was shown (409 INVITATION_CHANGED when it moved since). `deleteWorkspaceId`: the
+    /// one workspace from `deletableWorkspaces` the invitee agreed to delete, nil otherwise (409
+    /// DELETE_WORKSPACE_NOT_ELIGIBLE: nothing accepted or deleted).
+    func acceptWorkspaceInvitation(id: String, version: Int, deleteWorkspaceId: String?) async throws -> AcceptedWorkspaceInvitation {
+        var req = makeRequest("/api/workspaces/invitations/\(NativeAPI.escape(id))/accept", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: WorkspaceInvitationRules.acceptBody(version: version, deleteWorkspaceId: deleteWorkspaceId))
+        return try await runInvitation(req, decode: AcceptedWorkspaceInvitation.self)
+    }
+    func declineWorkspaceInvitation(id: String, version: Int) async throws {
+        var req = makeRequest("/api/workspaces/invitations/\(NativeAPI.escape(id))/decline", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["version": version])
+        _ = try await runInvitation(req, decode: SuccessResponse.self)
+    }
+    /// Pending invitations of a workspace: One Above All / BoD only (403 below).
+    func workspaceInvitations(workspaceId: String) async throws -> [WorkspaceInvitationRow] {
+        try await run(makeRequest("/api/workspaces/members/invitations?workspaceId=\(NativeAPI.escape(workspaceId))"), decode: WorkspaceInvitationList.self).invitations
+    }
+    func cancelWorkspaceInvitation(id: String, version: Int) async throws {
+        let req = makeRequest("/api/workspaces/members/invitations/\(NativeAPI.escape(id))" + WorkspaceInvitationRules.cancelQuery(version: version), method: "DELETE")
+        _ = try await runInvitation(req, decode: SuccessResponse.self)
+    }
+
+    /// `run`, but a refusal keeps the server's code and status (WorkspaceInvitationError), which the invitation
+    /// screens branch on. 401 and "nobody answered" stay the usual APIError cases.
+    private func runInvitation<Response: Decodable>(_ req: URLRequest, decode: Response.Type) async throws -> Response {
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await perform(req)
+        } catch {
+            throw APIError.nothingAnswered(error)
+        }
+        guard let http = response as? HTTPURLResponse else { throw APIError.transport("No response") }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let refusal = InvitationRefusal.from(status: http.statusCode, data: data)
+            if refusal == .other { throw APIError.http(http.statusCode, Self.serverMessage(data)) }
+            throw WorkspaceInvitationError(status: http.statusCode, refusal: refusal, serverMessage: Self.serverMessage(data))
+        }
+        do {
+            return try JSONDecoder().decode(Response.self, from: data)
+        } catch {
+            throw APIError.decoding
+        }
+    }
+
     @discardableResult
     func updateWorkspaceMemberRole(memberId: String, role: String, workspaceId: String) async throws -> Bool {
         var req = makeRequest("/api/workspaces/members", method: "PATCH")
@@ -3463,7 +3531,20 @@ struct SignupCodeResponse: Decodable, Sendable {
 struct WorkspaceInviteResponse: Decodable, Sendable {
     struct Member: Decodable, Sendable {
         let email: String?
+        let name: String?
     }
+    /// What an existing account gets instead of a membership (owner, 9 Dec 2026): it joins after accepting.
+    struct Invitation: Decodable, Sendable {
+        struct Invitee: Decodable, Sendable { let id: String?; let name: String?; let email: String? }
+        let id: String
+        let version: Int?
+        let role: String?
+        let invitee: Invitee?
+        let expiresAt: String?
+    }
+    /// "pending": only invited, `member` is null. "member" (or nil from an older server): joined directly.
+    let status: String?
+    let invitation: Invitation?
     let member: Member?
     /// true once the invite email (with its set-your-password link) went out; false when the
     /// member was added but the mail failed; nil from a server that does not report it yet.

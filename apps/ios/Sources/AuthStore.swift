@@ -46,6 +46,7 @@ final class AuthStore {
                 PipelineBoardDirectory.shared.reset()
                 PresenceStore.shared.reset()
                 GideonMemoryStore.shared.reset()
+                WorkspaceInvitationStore.shared.reset()
                 RealtimeClient.shared.reset()
                 GideonChat.shared.refreshIdentity()
                 CalendarWidgetPresence.stop()
@@ -108,6 +109,8 @@ final class AuthStore {
         PipelineBoardDirectory.shared.reset()
         PresenceStore.shared.reset()
         GideonMemoryStore.shared.reset()
+        // Another account's workspace invitations (workspace and inviter names) must not show for this one.
+        WorkspaceInvitationStore.shared.reset()
         Keychain.save(s)
         // A check-in queued before the session expired belongs to this person only if it is theirs.
         AttendanceQueue.shared.keepOnly(owner: s.userId)
@@ -184,6 +187,8 @@ final class AuthStore {
         PipelineBoardDirectory.shared.reset()
         PresenceStore.shared.reset()
         GideonMemoryStore.shared.reset()
+        // Nor this person's workspace invitations: the next account must not see their workspace and inviter names.
+        WorkspaceInvitationStore.shared.reset()
         // Nor the realtime connection: it is authenticated as this person, and the next one to sign in
         // must not hear a single event meant for them. NexusApp would close it on the next render too;
         // this closes it now.

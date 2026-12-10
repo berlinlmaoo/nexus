@@ -175,6 +175,9 @@ final class AppRouter {
     /// respect, including the one that matters most: it is NOT cleared when the app is signed out,
     /// so a link tapped by somebody who has to log in first still opens once they are in.
     var vaultRequest: NXVaultRequest?
+    /// Workspace invitations to answer (owner, 9 Dec 2026): `/invitations?id=`, the `workspace_invite` push, the
+    /// banners on Home and in Settings. A sheet above whichever shape is mounted, like the form and the vault file.
+    var invitationsRequest: NXInvitationsRequest?
 
     /// Sign-up opened from a link, consumed (and cleared) by LoginView.
     ///
@@ -269,6 +272,8 @@ final class AppRouter {
         case .gideonPerformance:
             gideonAdminTab = "performance"
             go(.admin)
+        case .workspaceInvitation(let id):
+            invitationsRequest = NXInvitationsRequest(focusId: id)
         case .screen(let screen):
             go(screen)
         case .reminders, .meeting, .task, .project, .submission, .legalRequest:
@@ -302,6 +307,8 @@ final class AppRouter {
         let value = { (k: String) -> String? in info[k].flatMap { $0.isEmpty ? nil : $0 } }
         if let id = value("meetingId") { open(.meeting(id)); return }
         if value("type") == "GIDEON_ALERT" { open(.gideonPerformance); return }
+        // "You're invited to a workspace" (owner, 9 Dec 2026): the push carries `invitationId`.
+        if let id = value("invitationId") { open(.workspaceInvitation(id)); return }
         if let id = value("taskId") { open(.task(id)); return }
         // A link into a project's tab (an outlet's report form) keeps its view, event and day.
         if let link = value("link").flatMap(NXProjectLink.init(path:)) {
@@ -422,6 +429,11 @@ final class AppRouter {
         if name.lowercased() == "meetings", let id = url.pathComponents.first(where: { $0 != "/" }) { open(.meeting(id)); return }
         if name.lowercased() == "admin", URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "gideon" && $0.value == "performance" }) == true { open(.gideonPerformance); return }
         if name.lowercased() == "register" { requestSignup(from: url); return }
+        // `nexus://invitations?id=<id>`: the workspace invitations sheet, like the web's /invitations?id=.
+        if name.lowercased() == "invitations" {
+            open(.workspaceInvitation(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value))
+            return
+        }
         if name.lowercased() == "forgot-password" { requestPasswordReset(from: url); return }
         if ["attendance", "room-booking", "roombooking"].contains(name.lowercased()), let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery {
             let path = "/" + (name.lowercased() == "roombooking" ? "room-booking" : name.lowercased()) + "?" + query

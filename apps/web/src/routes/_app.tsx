@@ -21,6 +21,7 @@ import { OPEN_SEARCH_EVENT } from "@/lib/search-event";
 import { useModalFocusTrap } from "@/hooks/use-modal-focus-trap";
 import { SnapTail } from "@/components/SnapTail";
 import { PrintFinishedToasts } from "@/components/print/PrintFinishedToasts";
+import { WorkspaceInvitesBanner } from "@/components/WorkspaceInvitesBanner";
 
 const SearchModal = lazy(() => import("@/components/SearchModal").then((m) => ({ default: m.SearchModal })));
 
@@ -145,6 +146,8 @@ function AppLayout() {
                 toolbar and first group. With this point at scrollTop 0 the page stays at its top on load and
                 after layout changes, and the rows still snap once the person scrolls. */}
             <div aria-hidden data-snap-top="" className="h-px -mb-px" />
+            {/* A workspace invitation waiting for you (owner, 9 Dec 2026): banner only, above every page. */}
+            <WorkspaceInvitesBanner />
             <Outlet />
           </div>
           {/* At full scroll the page starts on a whole row or card, not mid-card (UI tour run 18, R18-WB-1). */}

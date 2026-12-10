@@ -182,6 +182,8 @@ struct DashboardView: View {
             // view type so deep that resolving its metadata overflowed the iPhone's main-thread stack on
             // launch after login (simulators and Macs have a larger stack, so tours never saw it).
             AnyView(ScrollView {
+                // A workspace invitation waiting for you (owner, 9 Dec 2026): banner only, above Home.
+                WorkspaceInvitesBanner(insets: EdgeInsets(top: 12, leading: hSize == .regular ? 28 : 16, bottom: 0, trailing: hSize == .regular ? 28 : 16))
                 if hSize == .regular {
                     // A full-screen Mac left most of the window as empty margins either side of one
                     // phone-width column (owner, 29 Sep 2026). Two columns once there is room; a narrow

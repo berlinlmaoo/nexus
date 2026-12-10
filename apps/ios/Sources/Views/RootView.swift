@@ -144,6 +144,18 @@ struct RootView: View {
                 // reason the form sheet is: a link that arrives while signed out waits in the router
                 // and opens by itself once sign-in finishes, instead of being thrown away by the
                 // login it provoked.
+                // Workspace invitations (owner, 9 Dec 2026): from a banner, a notification, a push or a link.
+                .sheet(item: $router.invitationsRequest) { request in
+                    NavigationStack {
+                        InvitationsView(focusId: request.focusId)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button(T("Close")) { router.invitationsRequest = nil }
+                                }
+                            }
+                    }
+                    .environment(auth).environment(router)
+                }
                 .sheet(item: $router.vaultRequest) { request in
                     NavigationStack {
                         VaultSharedFileView(slug: request.id)

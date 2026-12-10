@@ -86,6 +86,9 @@ model User {
   auditLogs        AuditLog[]
   accounts         Account[]
   inviteTokens     InviteToken[]
+  /// Pending/answered invitations to join a workspace, as the invitee and as the inviter (prisma/sql/2026-12-09-workspace-invitations.sql).
+  workspaceInvitationsReceived WorkspaceInvitation[] @relation("WorkspaceInvitationInvitee")
+  workspaceInvitationsSent     WorkspaceInvitation[] @relation("WorkspaceInvitationInviter")
   portfolios       Portfolio[]
   commentReactions CommentReaction[]
   taskFollowing    TaskFollower[]
@@ -337,6 +340,7 @@ model Workspace {
   xpRefunds            XpRefund[]
   complaints           Complaint[]
   attendanceCorrections AttendanceCorrection[]
+  invitations          WorkspaceInvitation[]
 }
 
 // Monthly "tanggal merah" quota (jatah), set by BoD per month, same for every staff. Staff
@@ -447,6 +451,51 @@ model Holiday {
 
   @@unique([workspaceId, date])
   @@index([workspaceId, date])
+}
+
+/// An invitation for an EXISTING account to join a workspace (security fix, owner 9 Dec 2026). Adding someone who
+/// already has a NEXUS account used to make them a WorkspaceMember on the spot, without their consent: the inviter
+/// then saw their phone number, could open a DM channel, and could delete their personal workspace. Now
+/// POST /api/workspaces/members writes one of these instead, and only the invitee's accept
+/// (POST /api/workspaces/invitations/[id]/accept) creates the membership. One row per (workspace, invitee):
+/// re-inviting refreshes it. "Expired" is not stored: a PENDING row past expiresAt is expired.
+/// prisma/sql/2026-12-09-workspace-invitations.sql
+model WorkspaceInvitation {
+  id             String                    @id @default(uuid(7))
+  role           WorkspaceRole             @default(STAFF)
+  attendanceRole AttendanceRole            @default(NONE)
+  status         WorkspaceInvitationStatus @default(PENDING)
+  /// Bumped on every change (re-invite with a new role/inviter, accept, decline, cancel). Accept, decline and cancel
+  /// must send the version they were shown and are refused (409 INVITATION_CHANGED) when it moved: a re-invite reuses
+  /// the row and its id, so without this an accept could take a role the invitee never saw.
+  version        Int                       @default(1)
+  /// The inviter asked for the invitee's empty personal workspace to be absorbed. A hint for the accept screen only:
+  /// nothing is absorbed unless the invitee sends absorbPersonalWorkspace: true when accepting.
+  absorbPersonalWorkspace Boolean @default(false)
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
+  expiresAt      DateTime
+  /// When the invitee accepted/declined or an admin cancelled it.
+  respondedAt    DateTime?
+
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  inviteeId   String
+  invitee     User      @relation("WorkspaceInvitationInvitee", fields: [inviteeId], references: [id], onDelete: Cascade)
+  inviterId   String
+  inviter     User      @relation("WorkspaceInvitationInviter", fields: [inviterId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, inviteeId])
+  @@index([inviteeId, status])
+  @@index([workspaceId, status])
+  @@index([inviterId])
+}
+
+enum WorkspaceInvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CANCELLED
 }
 
 model WorkspaceMember {

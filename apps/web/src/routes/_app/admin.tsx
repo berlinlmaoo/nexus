@@ -18,6 +18,8 @@ import { toast } from "sonner";
 import { ApprovalChart } from "@/components/ApprovalChart";
 import { OrgChart } from "@/components/OrgChart";
 import { type NexusAdminAnnouncement, type NexusDayOffBonus } from "@/lib/nexus-api";
+import { toastTeamAddError, toastTeamAddResult, WORKSPACE_INVITATIONS_KEY } from "@/lib/workspace-invitations";
+import { isPendingInvite } from "@/lib/invitation-outcome";
 import { GideonMark } from "@/components/gideon/GideonMark";
 import { PageHeader } from "@/components/PageHeader";
 import { PageBody, PageTabs, Segmented } from "@/components/PageLayout";
@@ -202,7 +204,9 @@ function Admin() {
   });
   const addToTeam = useMutation({
     mutationFn: ({ teamId, userId }: { teamId: string; userId: string }) => nexusApi.addTeamMember(teamId, userId),
-    onSuccess: refreshMemberships,
+    // Someone outside this workspace is only invited to it, not added to the team (owner, 9 Dec 2026).
+    onSuccess: (r) => { refreshMemberships(); toastTeamAddResult(r); },
+    onError: toastTeamAddError,
   });
   const removeFromTeam = useMutation({
     mutationFn: ({ teamId, userId }: { teamId: string; userId: string }) => nexusApi.removeTeamMember(teamId, userId),
@@ -221,6 +225,15 @@ function Admin() {
       qc.invalidateQueries({ queryKey: ["nexus", "admin-users"] });
       qc.invalidateQueries({ queryKey: ["nexus", "workspace-members"] });
       qc.invalidateQueries({ queryKey: ["nexus", "approval-chart"] });
+      qc.invalidateQueries({ queryKey: WORKSPACE_INVITATIONS_KEY });
+      // An existing account is only invited now: it joins after accepting, and the absorb flag is a hint the
+      // invitee decides on (owner, 9 Dec 2026). Nothing was absorbed or kept yet, so no such toasts.
+      if (isPendingInvite(r)) {
+        const who = r.invitation?.invitee.name || r.invitation?.invitee.email || t("The account");
+        toast.success(t("{name} invited as Staff, joins after accepting", { name: who }));
+        if (r.emailSent === false) toast.warning(t("The invitation email wasn't sent"), { description: t("The invitation is saved. Ask them to open NEXUS to accept it.") });
+        return;
+      }
       const moved = r.absorbed?.length ? t(" · personal workspace \"{name}\" deleted", { name: r.absorbed[0] }) : "";
       toast.success(t("{name} joined as Staff", { name: r.member?.name ?? t("The account") }) + moved, { description: t("Place them under their manager in the Approval chart.") });
       if (r.kept?.length) toast.warning(t("They still have another workspace that isn't empty"), { description: t("{names} — left as it is. They may land there instead of here.", { names: r.kept.join(", ") }) });

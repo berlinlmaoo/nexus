@@ -39,6 +39,11 @@ struct WorkspaceMembersCard: View {
     /// later role change failing does not wipe the confirmation, and vice versa.
     @State private var inviteNotice: InviteNotice?
     @State private var openProfile: ProfileTarget?
+    /// Invitations still waiting for an answer (owner, 9 Dec 2026): One Above All / BoD only, as the server rule.
+    /// The invitee is not a member until they accept, so they are here and not in the members list.
+    @State private var pending: [WorkspaceInvitationRow] = []
+    @State private var cancelTarget: WorkspaceInvitationRow?
+    @State private var pendingBusy: String?
 
     /// Two outcomes worth telling apart: the member is added either way, but only one of them
     /// means the person actually knows about it.
@@ -56,6 +61,7 @@ struct WorkspaceMembersCard: View {
                 ProgressView().tint(NX.violetText).frame(maxWidth: .infinity).padding(.vertical, 8)
             } else {
                 if canInvite { inviteRow }
+                if canInvite && !pending.isEmpty { pendingSection }
                 ForEach(members) { m in memberRow(m) }
                 if let err { Text(err).font(NXFont.text(12, .semibold)).foregroundStyle(NX.danger) }
             }
@@ -63,6 +69,100 @@ struct WorkspaceMembersCard: View {
         .nexusCard()
         .task { await load() }
         .navigationDestination(item: $openProfile) { MemberProfileView(target: $0) }
+        .alert(T("Cancel the invitation to {name}?").replacingOccurrences(of: "{name}", with: cancelTarget?.inviteeName ?? ""),
+               isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } }), presenting: cancelTarget) { inv in
+            Button(T("Keep it"), role: .cancel) {}
+            Button(T("Cancel invitation"), role: .destructive) { Task { await cancelInvitation(inv) } }
+        } message: { _ in
+            Text(T("They won't be able to accept it any more. You can invite them again later."))
+        }
+    }
+
+    private var pendingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(T("Pending invitations")).font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground)
+                .accessibilityAddTraits(.isHeader)
+            Text(pending.count == 1
+                 ? T("1 person hasn't accepted yet. They join after accepting.")
+                 : T("%d people haven't accepted yet. They join after accepting.").replacingOccurrences(of: "%d", with: AppNumber.localInt(pending.count)))
+                .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
+            ForEach(pending) { inv in pendingRow(inv) }
+        }
+        .padding(10).background(NX.muted.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityIdentifier("members.pending-invitations")
+    }
+
+    private func pendingRow(_ inv: WorkspaceInvitationRow) -> some View {
+        let manageable = assignableRoles(viewerRole).contains(inv.role)
+        let busy = pendingBusy == inv.id
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                AvatarView(url: inv.invitee.avatar, initial: String(inv.inviteeName.prefix(1)).uppercased(), size: 36, userId: inv.invitee.id, name: inv.inviteeName)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(inv.inviteeName).font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground).lineLimit(1)
+                    if let e = inv.invitee.email, e != inv.inviteeName { Text(e).font(NXFont.text(11)).foregroundStyle(NX.mutedFg).lineLimit(1) }
+                    // "Invited by … · expires …" may take two lines rather than be cut.
+                    (Text(T("Invited by {name}").replacingOccurrences(of: "{name}", with: inv.inviter.name ?? T("someone"))) + Text(" · ")
+                        + (inv.expired == true
+                            ? Text(T("Expired")).foregroundColor(NX.danger).fontWeight(.semibold)
+                            : Text(invitationExpiryText(inv.expiresAt).map { T("expires {date}").replacingOccurrences(of: "{date}", with: $0) } ?? "")))
+                        .font(NXFont.text(11)).foregroundStyle(NX.mutedFg).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                // Read only: what they were invited as. The actions are the visible buttons below.
+                RoleChip(role: inv.role)
+            }
+            if manageable {
+                HStack(spacing: 8) {
+                    Button { Task { await reinvite(inv) } } label: {
+                        HStack(spacing: 5) {
+                            if busy { ProgressView().scaleEffect(0.6) } else { Image(systemName: "arrow.clockwise") }
+                            Text(T("Re-invite"))
+                        }
+                    }
+                    .buttonStyle(NXButtonStyle(kind: .bordered, compact: true))
+                    Button(role: .destructive) { cancelTarget = inv } label: {
+                        Label(T("Cancel invitation"), systemImage: "xmark")
+                    }
+                    .buttonStyle(NXButtonStyle(kind: .ghost, compact: true))
+                    .foregroundStyle(NX.danger)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 46)
+                .disabled(busy)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func loadPending() async {
+        guard !assignableRoles(viewerRole).isEmpty else { pending = []; return }
+        // Quiet on failure: an older server without the route simply shows no section.
+        pending = (try? await APIClient.shared.workspaceInvitations(workspaceId: workspaceId)) ?? pending
+    }
+    private func reinvite(_ inv: WorkspaceInvitationRow) async {
+        guard let email = inv.invitee.email else { return }
+        pendingBusy = inv.id; defer { pendingBusy = nil }
+        err = nil; inviteNotice = nil
+        do {
+            let res = try await APIClient.shared.reinviteWorkspaceMember(inv, email: email, workspaceId: workspaceId)
+            inviteNotice = res.emailSent == false
+                ? InviteNotice(text: String(format: T("The invitation to %@ is saved, but the email couldn't be sent. Ask them to open NEXUS to accept it."), email), emailFailed: true)
+                : InviteNotice(text: String(format: T("Invitation sent again to %@"), email), emailFailed: false)
+        } catch {
+            err = (error as? LocalizedError)?.errorDescription ?? T("Couldn't send the invitation again")
+        }
+        await loadPending()
+    }
+    private func cancelInvitation(_ inv: WorkspaceInvitationRow) async {
+        pendingBusy = inv.id; defer { pendingBusy = nil }
+        err = nil
+        do {
+            try await APIClient.shared.cancelWorkspaceInvitation(id: inv.id, version: inv.version)
+        } catch {
+            err = (error as? LocalizedError)?.errorDescription ?? T("Couldn't cancel the invitation")
+        }
+        await loadPending()
     }
 
     private var inviteRow: some View {
@@ -133,6 +233,7 @@ struct WorkspaceMembersCard: View {
 
     private func load() async {
         if let r = try? await APIClient.shared.roster() { members = r.members ?? []; viewerRole = r.role }
+        await loadPending()
         loading = false
     }
     private func invite() async {
@@ -140,6 +241,16 @@ struct WorkspaceMembersCard: View {
         let typed = inviteEmail.trimmingCharacters(in: .whitespaces)
         do {
             let res = try await APIClient.shared.inviteWorkspaceMember(email: typed, role: inviteRole, workspaceId: workspaceId)
+            // An existing account is only invited now and joins after accepting (owner, 9 Dec 2026).
+            if WorkspaceInvitationRules.isPending(res.status) {
+                let to = res.invitation?.invitee?.email ?? typed
+                inviteNotice = res.emailSent == false
+                    ? InviteNotice(text: String(format: T("The invitation to %@ is saved, but the email couldn't be sent. Ask them to open NEXUS to accept it."), to), emailFailed: true)
+                    : InviteNotice(text: String(format: T("Invitation sent to %@, they join after accepting."), to), emailFailed: false)
+                inviteEmail = ""
+                await load()
+                return
+            }
             let who = res.member?.email ?? typed
             // `emailSent` is optional: a server from before it existed says nothing, and the
             // invite email already went out from those — so only an explicit false is a failure.

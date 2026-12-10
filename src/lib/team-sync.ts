@@ -36,8 +36,12 @@ type DbClient = Prisma.TransactionClient | typeof prisma
  * Skips users who already have equal or higher access.
  */
 export async function syncTeamProjectAccess(teamId: string, projectId: string, db: DbClient = prisma): Promise<void> {
+  // Only team members who are still members of the team's workspace (PR #8 review): a stale TeamMember row of
+  // someone removed from the workspace must not hand them a project in it.
+  const team = await db.team.findUnique({ where: { id: teamId }, select: { workspaceId: true } })
+  if (!team) return
   const teamMembers = await db.teamMember.findMany({
-    where: { teamId },
+    where: { teamId, user: { workspaceMembers: { some: { workspaceId: team.workspaceId } } } },
     select: { userId: true },
   })
 
@@ -107,6 +111,14 @@ export async function syncProjectLinkedTeamAccess(projectId: string, db: DbClien
  * Grant a single user MEMBER access to all projects linked to `teamId`.
  */
 export async function syncTeamMemberAccess(teamId: string, userId: string, db: DbClient = prisma): Promise<void> {
+  // Same rule as syncTeamProjectAccess: nothing for someone who is not (or no longer) in the team's workspace.
+  const team = await db.team.findUnique({ where: { id: teamId }, select: { workspaceId: true } })
+  if (!team) return
+  const inWorkspace = await db.workspaceMember.findUnique({
+    where: { userId_workspaceId: { userId, workspaceId: team.workspaceId } },
+    select: { id: true },
+  })
+  if (!inWorkspace) return
   const teamProjects = await db.teamProject.findMany({
     where: { teamId },
     select: { projectId: true },

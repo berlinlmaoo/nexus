@@ -18,6 +18,7 @@ struct TeamDetailView: View {
     /// Keys currently in flight, so one row can be busy without freezing the rest of the screen.
     @State private var busy: Set<String> = []
     @State private var error: String?
+    @State private var invitedNotice: String?
     @State private var showAddMember = false
     @State private var openProfile: ProfileTarget?
     @State private var showLinkProject = false
@@ -97,6 +98,7 @@ struct TeamDetailView: View {
                 }
             }
         }
+        .invitationNotice($invitedNotice)
         .alert(T("Rename team"), isPresented: $showRename) {
             TextField(T("Team name"), text: $nameDraft)
             Button(T("Save")) {
@@ -131,7 +133,11 @@ struct TeamDetailView: View {
                                                              title: $0.name ?? $0.email ?? "Unknown",
                                                              subtitle: $0.email) },
                         empty: T("Everyone in the workspace is already on this team.")) { id in
-                await act("add-\(id)") { try await APIClient.shared.teamAddMember(teamId: team.id, userId: id) }
+                await act("add-\(id)") {
+                    // Someone outside this workspace is only invited to it, not added (owner, 9 Dec 2026).
+                    let r = try await APIClient.shared.teamAddMember(teamId: team.id, userId: id)
+                    invitedNotice = teamInvitedNotice(r)
+                }
             }
         }
         .sheet(isPresented: $showLinkProject) {

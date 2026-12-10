@@ -392,6 +392,8 @@ enum NotificationTarget: Hashable {
     case legalRequest(String)
     /// A request on the Legal board — `/legal?tab=requests&request=<id>` (legal_request_new, Legal members).
     case legalBoard(String)
+    /// Workspace invitations to answer: `/invitations?id=<id>` (workspace_invite, owner 9 Dec 2026). A sheet.
+    case workspaceInvitation(String?)
 
     /// The screen that owns the record, for the router to walk to before the screen claims it.
     var hostScreen: NXScreen? {
@@ -407,7 +409,7 @@ enum NotificationTarget: Hashable {
         case .submission, .legalRequest:         return .submissions
         case .legalBoard:                        return .legal
         case .calendarLink, .calendarDay:                       return .teamCalendar
-        case .reminders, .meeting, .task, .project: return nil
+        case .reminders, .meeting, .task, .project, .workspaceInvitation: return nil
         }
     }
 
@@ -445,6 +447,7 @@ enum NotificationTarget: Hashable {
             else if let id = Self.queryValue("c", in: path) { self = .conversation(id) }
             else { self = .screen(.messages) }
         case "inbox":                   self = .screen(.inbox)
+        case "invitations":             self = .workspaceInvitation(Self.queryValue("id", in: path))
         case "threads", "social":
             if let id = Self.queryValue("post", in: path) { self = .post(id) } else { self = .screen(.threads) }
         // There is no single-document screen on mobile; the library is as close as it gets.
