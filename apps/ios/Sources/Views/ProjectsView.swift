@@ -42,8 +42,8 @@ struct ProjectsView: View {
 
     // grouping
     private static let statusOptions: [ProjectsMenuOption] = [
+        // ProjectsFilterLogic.statusValues, in this order: only what the server's ProjectStatus has.
         .init(value: "all", label: "All projects"), .init(value: "ACTIVE", label: "Active"),
-        .init(value: "PLANNING", label: "Planning"), .init(value: "ON_HOLD", label: "On hold"),
         .init(value: "COMPLETED", label: "Completed"), .init(value: "ARCHIVED", label: "Archived"),
     ]
     private static let sortOptions: [ProjectsMenuOption] = [
@@ -57,7 +57,7 @@ struct ProjectsView: View {
     /// The projects the filter lets through, in the chosen order (web visibleProjects).
     private var visibleProjects: [Project] {
         projects
-            .filter { statusFilter == "all" || ($0.status ?? "ACTIVE").uppercased() == statusFilter }
+            .filter { status == "all" || ($0.status ?? "ACTIVE").uppercased() == status }
             .sorted { a, b in
                 // Ties fall back to the name, so equal rows keep one order between redraws.
                 let byName = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
@@ -73,19 +73,26 @@ struct ProjectsView: View {
     private var byFolder: [String: [Project]] {
         Dictionary(grouping: visibleProjects.filter { $0.folderId != nil }) { $0.folderId! }
     }
+    /// The filter in force: a remembered value the menu no longer offers counts as "all".
+    private var status: String { ProjectsFilterLogic.normalized(statusFilter) }
     /// A status filter is on. The folder tree then shows only where the matching projects are, so the
     /// summary's "0 of 63" is not contradicted by folders still counting their unfiltered contents.
-    private var filterActive: Bool { statusFilter != "all" }
+    private var filterActive: Bool { status != "all" }
     /// With a filter on: the folders holding a matching project, directly or in a subfolder. nil = all.
     private var shownFolderIds: Set<String>? {
-        guard filterActive else { return nil }
-        let parentOf = Dictionary(folders.map { ($0.id, $0.parentFolderId) }, uniquingKeysWith: { first, _ in first })
-        var out: Set<String> = []
-        for p in visibleProjects {
-            var cursor = p.folderId
-            while let id = cursor, parentOf[id] != nil, out.insert(id).inserted { cursor = parentOf[id] ?? nil }
-        }
-        return out
+        ProjectsFilterLogic.shownFolderIds(
+            filterActive: filterActive,
+            parentOf: Dictionary(folders.map { ($0.id, $0.parentFolderId) }, uniquingKeysWith: { first, _ in first }),
+            matchingFolderIds: visibleProjects.map(\.folderId))
+    }
+    /// A project or folder is being dragged out of this list (iOS 27 reports it). Under a filter that is
+    /// when "No folder" has to be there as a drop target even with no matches of its own.
+    @State private var dragActive = false
+    /// Before iOS 27 the start and end of a drag are not reported, so the target stays, as before the filter
+    /// started hiding empty rows.
+    private var dragTargetNeeded: Bool {
+        if #available(iOS 27.0, *) { return dragActive }
+        return true
     }
     private var rootFolders: [ProjectFolder] {
         let shown = shownFolderIds
@@ -301,8 +308,9 @@ struct ProjectsView: View {
                                    tallies: tallies, collapsed: $collapsed, actions: rowActions)
                     }
                     // Only worth a target once there are folders to take things out of; under a filter,
-                    // only when a matching project has no folder.
-                    if !folders.isEmpty && !(filterActive && ungrouped.isEmpty) {
+                    // when a matching project has no folder, or while something is being dragged.
+                    if ProjectsFilterLogic.showsUnfiledRow(hasFolders: !folders.isEmpty, filterActive: filterActive,
+                                                           unfiledMatches: ungrouped.count, dragActive: dragTargetNeeded) {
                         UnfiledDropZone(isEmpty: ungrouped.isEmpty, count: ungrouped.count,
                                         isExpanded: !collapsed.contains(UnfiledDropZone.collapseKey),
                                         onToggle: {
@@ -321,6 +329,9 @@ struct ProjectsView: View {
                 .padding(.vertical, isRoot ? 24 : 16)
             }
             .refreshable { await load() }
+            .modifier(ProjectsDragTracking(active: $dragActive))
+            // A filter remembered from before "Planning" / "On hold" left the menu shows as All projects.
+            .onAppear { if statusFilter != status { statusFilter = status } }
             // Keyed on the query: typing cancels the previous run, so only the last word searched
             // actually hits the network.
             .task(id: query) { await runSearch(query) }
@@ -820,6 +831,27 @@ struct ProjectFolderLink: View {
                     Label(T("Remove from folder"), systemImage: "tray.and.arrow.up")
                 }
             }
+        }
+    }
+}
+
+/// Reports whether a drag started in the list is under way (iOS 27's drag sessions). Earlier systems
+/// leave `active` alone, and the screen keeps its drop targets on screen instead.
+private struct ProjectsDragTracking: ViewModifier {
+    @Binding var active: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            content.onDragSessionUpdated { session in
+                switch session.phase {
+                // Still on through `.ending`: the drop lands on the row, so it must not go before then.
+                case .initial, .active, .ending: if !active { active = true }
+                case .ended, .dataTransferCompleted: if active { active = false }
+                @unknown default: break
+                }
+            }
+        } else {
+            content
         }
     }
 }

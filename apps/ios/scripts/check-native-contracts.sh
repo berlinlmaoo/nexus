@@ -38,6 +38,8 @@ swiftc Sources/GideonTaskModels.swift Sources/MeetingModels.swift Sources/Meetin
 "$NATIVE_CHECK_TMP/meetings"
 swiftc Sources/Shared/CalendarCore.swift Tests/CalendarFolders/main.swift -o "$NATIVE_CHECK_TMP/calendar-folders"
 "$NATIVE_CHECK_TMP/calendar-folders"
+swiftc Sources/ProjectsFilterLogic.swift Tests/ProjectsFilter/main.swift -o "$NATIVE_CHECK_TMP/projects-filter"
+"$NATIVE_CHECK_TMP/projects-filter"
 swiftc Sources/Shared/CalendarCore.swift Tests/CalendarGolden/main.swift -o "$NATIVE_CHECK_TMP/calendar-golden"
 "$NATIVE_CHECK_TMP/calendar-golden" Tests/CalendarGolden
 # Exercise NativeAPI through the app's actual URL-building branch (no networking or credentials).
