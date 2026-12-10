@@ -14,7 +14,7 @@ import {
   allPipelinesApi, allPipelinesKey, pipelineApi, pipelineKey, servicesOf,
   type AllPipelinesResponse, type PipelineBoardRef, type PipelineDeal, type PipelineDealPatch, type PipelineListBases, type PipelineResponse,
 } from "@/lib/pipeline-api";
-import { usePipelineV8 } from "@/lib/meetings";
+import { usePipelineExportColumns, usePipelineV8 } from "@/lib/meetings";
 import { PipelineKpis } from "./PipelineKpis";
 import { PipelineBoard } from "./PipelineBoard";
 import { PipelineTable } from "./PipelineTable";
@@ -72,6 +72,10 @@ export function PipelineView({
   const all = mode === "all";
   // Year filter and the v8 Excel columns wait for the web 0.1.7 launch switch (lib/web-launch.ts).
   const v8 = usePipelineV8();
+  // A board's export waits for the config: a click while it loads must not ask for the legacy columns.
+  // All Pipelines is v8 only and sends no columns choice.
+  const exportColumns = usePipelineExportColumns();
+  const exportWaits = !all && exportColumns === null;
   const key = all ? allPipelinesKey : pipelineKey(projectId);
   const q = useQuery<PipelineResponse | AllPipelinesResponse>({
     queryKey: key,
@@ -269,10 +273,11 @@ export function PipelineView({
 
   const [exporting, setExporting] = useState(false);
   const exportXlsx = async () => {
+    if (exportWaits) return;
     setExporting(true);
     try {
       if (all) await allPipelinesApi.exportXlsx(lang, { year: year ? Number(year) : null, source: source || null });
-      else await pipelineApi.exportXlsx(projectId, lang, year ? Number(year) : null, !v8);
+      else await pipelineApi.exportXlsx(projectId, lang, year ? Number(year) : null, exportColumns === "legacy");
     }
     catch (error) { toast.error(errorText(error, t("The Excel file didn't download. Try again."))); }
     finally { setExporting(false); }
@@ -417,10 +422,11 @@ export function PipelineView({
               <button
                 type="button"
                 onClick={exportXlsx}
-                disabled={exporting}
+                disabled={exporting || exportWaits}
+                aria-disabled={exporting || exportWaits}
                 aria-label={t("Download Excel")}
                 title={t("Download Excel")}
-                className={cn(control, "order-5 inline-flex w-11 shrink-0 items-center justify-center gap-1.5 font-medium hover:bg-muted disabled:opacity-60 pointer-coarse:w-11 xl:w-auto xl:px-3")}
+                className={cn(control, "order-5 inline-flex w-11 shrink-0 items-center justify-center gap-1.5 font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:w-11 xl:w-auto xl:px-3")}
               >
                 {exporting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Download aria-hidden className="h-4 w-4" />}
                 <span className="hidden xl:inline">{exporting ? t("Preparing…") : "Excel"}</span>

@@ -33,6 +33,19 @@ export function pipelineV8On(config: ConfigLike): boolean {
   return web017On(config) || config?.flags?.webPipelineV8 === true;
 }
 
+/**
+ * The Excel columns the web asks for: "v8" or "legacy" once the config has answered, null while it is still loading
+ * (the export waits, so a flag nobody knows yet never turns into a legacy file). A config that failed to load is an
+ * answer here: the same fail-closed "off" the rest of the Pipeline screen shows.
+ */
+export function pipelineExportColumns(
+  config: ConfigLike,
+  loading: boolean,
+): "v8" | "legacy" | null {
+  if (loading) return null;
+  return pipelineV8On(config) ? "v8" : "legacy";
+}
+
 /** Pipeline document & link types before v8 (lib/pipeline.ts LINK_TYPES keeps the stored keys). */
 export const LEGACY_LINK_TYPES = ["SPK", "Kontrak", "MOU", "Invoice", "Lainnya"] as const;
 

@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRealtime, useRealtimeRoom } from "@/lib/realtime";
 import { getLang } from "@/lib/lang";
-import { meetingNotesOn, pipelineV8On, web017On } from "@/lib/web-launch";
+import { meetingNotesOn, pipelineExportColumns, pipelineV8On, web017On } from "@/lib/web-launch";
 
 export type MeetingStatus = "UPLOADING" | "QUEUED" | "TRANSCRIBING" | "SUMMARIZING" | "READY" | "APPLYING" | "APPLIED" | "FAILED";
 export type MeetingLanguage = "auto" | "id" | "en";
@@ -252,6 +252,12 @@ export function useWeb017Launch(): boolean {
 export function usePipelineV8(): boolean {
   const cfg = useWebAppConfig();
   return pipelineV8On(cfg.data);
+}
+
+/** The Pipeline Excel columns (lib/web-launch.ts pipelineExportColumns): null until the config has answered. */
+export function usePipelineExportColumns(): "v8" | "legacy" | null {
+  const cfg = useWebAppConfig();
+  return pipelineExportColumns(cfg.data, cfg.isPending);
 }
 
 // ---------------------------------------------------------------- GIDEON tier availability
