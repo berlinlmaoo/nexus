@@ -90,8 +90,12 @@ struct ProjectsView: View {
     @State private var dragActive = false
     /// Before iOS 27 the start and end of a drag are not reported, so the target stays, as before the filter
     /// started hiding empty rows.
+    /// A build against an older SDK cannot track drags (see `ProjectsDragTracking`), so it keeps the target
+    /// even when it runs on iOS 27.
     private var dragTargetNeeded: Bool {
+        #if canImport(SwiftUI, _version: 8.0)
         if #available(iOS 27.0, *) { return dragActive }
+        #endif
         return true
     }
     private var rootFolders: [ProjectFolder] {
@@ -841,6 +845,10 @@ private struct ProjectsDragTracking: ViewModifier {
     @Binding var active: Bool
 
     func body(content: Content) -> some View {
+        // `onDragSessionUpdated` is unavailable on iOS in the iOS 26 SDKs, so `#available` alone does not
+        // compile there. SwiftUI's module version is 8.x from the iOS 27 SDK (7.x in iOS 26), which keys the
+        // check to the SDK rather than the compiler; older SDKs build the fallback.
+        #if canImport(SwiftUI, _version: 8.0)
         if #available(iOS 27.0, *) {
             content.onDragSessionUpdated { session in
                 switch session.phase {
@@ -853,6 +861,9 @@ private struct ProjectsDragTracking: ViewModifier {
         } else {
             content
         }
+        #else
+        content
+        #endif
     }
 }
 
