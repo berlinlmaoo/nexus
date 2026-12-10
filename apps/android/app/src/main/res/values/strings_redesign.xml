@@ -320,6 +320,9 @@
     <string name="psum_on_hold">On hold</string>
     <string name="psum_completed">Completed</string>
     <string name="psum_archived">Archived</string>
+    <string name="psum_no_match">No project matches that</string>
+    <string name="psum_no_match_sub">None of your projects has this status.</string>
+    <string name="psum_show_all">Show all projects</string>
     <string name="psum_sort_progress">Sort by progress</string>
     <string name="psum_sort_tasks">Sort by number of tasks</string>
     <string name="psum_sort_name">Sort by name</string>

@@ -46,7 +46,8 @@ import id.znetworks.nexus.ui.theme.Nx
 
 /** The Projects page's summary, filter and order (iOS ProjectsView / ProjectsSummaryCard, web projects/index.tsx). */
 object ProjectsLogic {
-    val STATUSES = listOf("all", "ACTIVE", "PLANNING", "ON_HOLD", "COMPLETED", "ARCHIVED")
+    const val ALL_STATUSES = "all"
+    val STATUSES = listOf(ALL_STATUSES, "ACTIVE", "COMPLETED", "ARCHIVED")
     val SORTS = listOf("energy", "tasks", "name")
 
     /** Over every project, not only the filtered ones. Null figures = the per-project tallies are still being counted ("–"). */
@@ -70,7 +71,7 @@ object ProjectsLogic {
             "tasks" -> compareByDescending<Project> { it.taskCount }.then(byName)
             else -> compareByDescending<Project> { progress(it, tallies) }.then(byName)
         }
-        return projects.filter { status == "all" || (it.status ?: "ACTIVE").uppercase() == status }.sortedWith(cmp)
+        return projects.filter { status == ALL_STATUSES || (it.status ?: "ACTIVE").uppercase() == status }.sortedWith(cmp)
     }
 }
 

@@ -19,6 +19,7 @@ class ProjectsLogicTest {
     }
 
     @Test fun filterAndOrder() {
+        assertEquals(listOf("all", "ACTIVE", "COMPLETED", "ARCHIVED"), ProjectsLogic.STATUSES)
         assertEquals(listOf("b", "c", "a"), ProjectsLogic.visible(list, "all", "energy", tallies).map { it.id })
         assertEquals(listOf("b", "a", "c"), ProjectsLogic.visible(list, "all", "name", tallies).map { it.id })
         assertEquals(listOf("b", "a", "c"), ProjectsLogic.visible(list, "all", "tasks", tallies).map { it.id })
