@@ -1691,6 +1691,23 @@ struct APIClient {
         try await run(makeRequest("/api/admin/app-installs"), decode: AppInstalls.self)
     }
 
+    /// Control Room › Calendar: every company project with whether the calendar keeps it private.
+    /// BoD and One Above All; the server answers 403 to anyone else.
+    func calendarSettings() async throws -> CalendarSettingsPayload {
+        var req = makeRequest("/api/admin/calendar-settings")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        return try await run(req, decode: CalendarSettingsPayload.self)
+    }
+
+    /// Makes one project private on the calendar, or not: the web Control Room's per-switch PATCH.
+    /// Answers with the whole list again, so the screen shows what the server now holds.
+    func setCalendarProjectPrivate(projectId: String, isPrivate: Bool) async throws -> CalendarSettingsPayload {
+        var req = makeRequest("/api/admin/calendar-settings", method: "PATCH")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["projectId": projectId, "private": isPrivate])
+        return try await run(req, decode: CalendarSettingsPayload.self)
+    }
+
     /// Who uses GIDEON, and how much. BoD and above; the server refuses everyone else.
     func gideonUsage() async throws -> GideonUsage {
         try await run(makeRequest("/api/gideon/usage"), decode: GideonUsage.self)

@@ -172,6 +172,14 @@ enum NXFont {
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .custom("Inter", size: size).weight(weight)
     }
+    /// The same faces bound to a Dynamic Type style, so they grow with the reader's text size (DESIGN.md:
+    /// new iOS views scale their custom fonts).
+    static func display(_ size: CGFloat, _ weight: Font.Weight = .bold, relativeTo style: Font.TextStyle) -> Font {
+        .custom("Plus Jakarta Sans", size: size, relativeTo: style).weight(weight)
+    }
+    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular, relativeTo style: Font.TextStyle) -> Font {
+        .custom("Inter", size: size, relativeTo: style).weight(weight)
+    }
 }
 
 // MARK: - Reusable modifiers / components (the web .card / .chip / .button--primary equivalents)

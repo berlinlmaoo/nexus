@@ -189,6 +189,8 @@ struct AdminView: View {
             if RemoteConfig.shared.fakeGpsReview { t.append((T("Attendance monitor"), "suspects")) }
             t.append(("GIDEON", "gideon"))
             t.append((T("App"), "app"))
+            // Last, where the web Control Room has it.
+            t.append((T("Calendar"), "calendar"))
         }
         return t
     }
@@ -251,6 +253,7 @@ struct AdminView: View {
                 case "suspects": AdminSuspectSection()
                 case "gideon": GideonControlRoomView()
                 case "app": AdminAppInstallsSection()
+                case "calendar": AdminCalendarSection()
                 default: AdminUsersSection(workspaceId: workspaceId)
                 }
             }

@@ -40,6 +40,8 @@ swiftc Sources/Shared/CalendarCore.swift Tests/CalendarFolders/main.swift -o "$N
 "$NATIVE_CHECK_TMP/calendar-folders"
 swiftc Sources/Shared/CalendarCore.swift Tests/CalendarGolden/main.swift -o "$NATIVE_CHECK_TMP/calendar-golden"
 "$NATIVE_CHECK_TMP/calendar-golden" Tests/CalendarGolden
+swiftc Sources/CalendarPrivacyModels.swift Tests/CalendarPrivacy/main.swift -o "$NATIVE_CHECK_TMP/calendar-privacy"
+"$NATIVE_CHECK_TMP/calendar-privacy"
 # Exercise NativeAPI through the app's actual URL-building branch (no networking or credentials).
 python3 - "$NATIVE_CHECK_TMP" <<'PY'
 from pathlib import Path
