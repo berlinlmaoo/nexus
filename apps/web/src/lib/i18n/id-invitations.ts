@@ -56,4 +56,5 @@ export const ID_INVITATIONS: Record<string, string> = {
   "Keep all my workspaces": "Simpan semua workspace saya",
   "Delete “{name}”": "Hapus “{name}”",
   "That workspace can't be deleted. Nothing changed; you can accept without deleting it.": "Workspace itu tidak bisa dihapus. Tidak ada yang berubah; kamu bisa menerima tanpa menghapusnya.",
+  "Loading invitations…": "Memuat undangan…",
 };

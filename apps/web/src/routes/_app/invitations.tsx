@@ -35,7 +35,7 @@ function InvitationsPage() {
     <div>
       <PageHeader title={t("Workspace invitations")} subtitle={t("Workspaces that invited you. You join only when you accept.")} />
       <PageBody className="max-w-3xl">
-        {(q.isLoading || q.isPending && q.fetchStatus === "idle") && <div className="grid place-items-center py-12 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" /></div>}
+        {(q.isLoading || q.isPending && q.fetchStatus === "idle") && <div role="status" className="grid place-items-center py-12 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" aria-hidden /><span className="sr-only">{t("Loading invitations…")}</span></div>}
         {q.isError && <LoadError error={q.error} what={t("your invitations")} onRetry={() => void q.refetch()} />}
         {q.isSuccess && list.length === 0 && (
           <EmptyState icon={MailOpen} tone="muted" title={t("No pending invitations")}
@@ -134,14 +134,14 @@ function InvitationCard({ inv, focused }: { inv: NexusMyWorkspaceInvitation; foc
               <p className="text-sm font-semibold">{t("Decline the invitation to {workspace}?", { workspace: inv.workspaceName })}</p>
               <p className="text-xs text-muted-foreground">{t("You won't join. They can invite you again later.")}</p>
               <div className="flex flex-wrap justify-end gap-2">
-                <button type="button" onClick={() => setConfirmDecline(false)} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm font-semibold transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-[44px]">{t("Cancel")}</button>
-                <button type="button" onClick={() => decline.mutate()} disabled={busy} autoFocus className="inline-flex items-center gap-2 rounded-md bg-destructive px-3 py-1.5 text-sm font-semibold text-destructive-foreground shadow-soft transition hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-[44px]">{decline.isPending && <Loader2 className="h-4 w-4 animate-spin" />} {t("Decline")}</button>
+                <button type="button" onClick={() => setConfirmDecline(false)} disabled={busy} className="cursor-pointer rounded-md border border-border px-3 py-1.5 text-sm font-semibold transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-[44px]">{t("Cancel")}</button>
+                <button type="button" onClick={() => decline.mutate()} disabled={busy} autoFocus className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-destructive px-3 py-1.5 text-sm font-semibold text-destructive-foreground shadow-soft transition hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-[44px]">{decline.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />} {t("Decline")}</button>
               </div>
             </div>
           ) : (
             <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <button type="button" onClick={() => setConfirmDecline(true)} disabled={busy} className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border px-4 py-1.5 text-sm font-semibold transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 max-sm:flex-1 pointer-coarse:min-h-[44px]"><X className="h-4 w-4" aria-hidden /> {t("Decline")}</button>
-              <button type="button" onClick={() => accept.mutate()} disabled={busy} className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-primary-foreground shadow-soft transition hover:bg-primary/90 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 max-sm:flex-1 pointer-coarse:min-h-[44px]">{accept.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" aria-hidden />} {t("Accept")}</button>
+              <button type="button" onClick={() => setConfirmDecline(true)} disabled={busy} className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-border px-4 py-1.5 text-sm font-semibold transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 max-sm:flex-1 pointer-coarse:min-h-[44px]"><X className="h-4 w-4" aria-hidden /> {t("Decline")}</button>
+              <button type="button" onClick={() => accept.mutate()} disabled={busy} className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-primary-foreground shadow-soft transition hover:bg-primary/90 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 max-sm:flex-1 pointer-coarse:min-h-[44px]">{accept.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Check className="h-4 w-4" aria-hidden />} {t("Accept")}</button>
             </div>
       )}
     </div>

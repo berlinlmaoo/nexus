@@ -77,6 +77,13 @@ check(list.visible(for: "user-c").isEmpty && list.visible(for: "user-b").isEmpty
 check(list.finish(c1, ["one"]))
 let c2 = list.begin(owner: "user-c")
 check(list.finish(c2, nil) && list.visible(for: "user-c").isEmpty && list.loaded)
+check(list.failed)                                   // the screen shows an error with Try again, not "no invitations"
+let c2b = list.begin(owner: "user-c")
+check(list.finish(c2b, []) && !list.failed)          // a retry that loads clears the error
+let c2c = list.begin(owner: "user-c")
+check(list.finish(c2c, nil) && list.failed)
+list.reset()
+check(!list.failed)                                  // sign-out forgets the failure too
 // A fetch overtaken by a reset (sign-out during the request) is dropped.
 let c3 = list.begin(owner: "user-c")
 list.reset()

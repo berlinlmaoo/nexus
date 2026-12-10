@@ -61,5 +61,7 @@ extension AppLanguage {
         "Keep all my workspaces": "Simpan semua workspace saya",
         "Delete “{name}”": "Hapus “{name}”",
         "That workspace can't be deleted. Nothing changed; you can accept without deleting it.": "Workspace itu tidak bisa dihapus. Tidak ada yang berubah; kamu bisa menerima tanpa menghapusnya.",
+        // Fills "Couldn't load %@" ("%@ tidak bisa dimuat"), hence the capital.
+        "your invitations": "Undangan kamu",
     ]
 }

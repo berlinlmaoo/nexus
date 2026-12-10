@@ -7,7 +7,8 @@ import SwiftUI
 
 /// The pending invitations, shared by the banners and the screen so one load serves all of them. Bound to the
 /// signed-in account (InvitationListState): AuthStore resets it on sign-out, sign-in and an identity change, a
-/// response for an older session is dropped, and a failed load shows no list rather than the previous one.
+/// response for an older session is dropped, and a failed load shows no list rather than the previous one. The
+/// screen shows that failure with Try again; the banners stay quiet.
 @MainActor
 @Observable
 final class WorkspaceInvitationStore {
@@ -17,19 +18,29 @@ final class WorkspaceInvitationStore {
     /// The list of the account that is signed in now; empty for anybody else.
     func invitations(for owner: String?) -> [MyWorkspaceInvitation] { state.visible(for: owner) }
     func loaded(for owner: String?) -> Bool { owner != nil && owner == state.owner && state.loaded }
+    /// Why the last load for this account failed, for the screen's error state; nil when it loaded.
+    func failure(for owner: String?) -> Error? {
+        guard owner != nil, owner == state.owner, state.failed else { return nil }
+        return lastError
+    }
+    private var lastError: Error?
 
-    /// Quiet on failure (an older server without the route, or no connection): no list, so no banner.
+    /// A failure (an older server without the route, or no connection) leaves no list, so no banner.
     func refresh(owner: String?) async {
-        guard let owner else { state.reset(); return }
+        guard let owner else { reset(); return }
         let ticket = state.begin(owner: owner)
-        let list = try? await APIClient.shared.myWorkspaceInvitations()
-        state.finish(ticket, list)
+        do {
+            let list = try await APIClient.shared.myWorkspaceInvitations()
+            if state.finish(ticket, list) { lastError = nil }
+        } catch {
+            if state.finish(ticket, nil) { lastError = error }
+        }
     }
 
     func drop(_ id: String) { state.remove { $0.id == id } }
 
     /// Sign-out, sign-in or another identity: nothing of the old list survives, and fetches in flight are void.
-    func reset() { state.reset() }
+    func reset() { state.reset(); lastError = nil }
 }
 
 /// What InvitationsView was asked to open: `/invitations?id=<id>` or the push's `invitationId`. Fresh id per tap so
@@ -98,6 +109,9 @@ struct InvitationsView: View {
                         .font(NXFont.text(13)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
                     if loading && list.isEmpty {
                         ProgressView().tint(NX.violetText).frame(maxWidth: .infinity).padding(.vertical, 24)
+                    } else if list.isEmpty, let failure = store.failure(for: owner) {
+                        LoadErrorView(error: failure, what: T("your invitations"),
+                                      retry: { Task { loading = true; await load() } }, compact: true)
                     } else if list.isEmpty {
                         EmptyState(icon: "envelope.open", title: T("No pending invitations"),
                                    subtitle: focusId != nil ? T("This invitation was already answered, cancelled or has expired.") : T("When a workspace invites you, it shows up here."),

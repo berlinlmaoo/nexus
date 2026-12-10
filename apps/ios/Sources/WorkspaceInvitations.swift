@@ -196,6 +196,8 @@ struct InvitationListState<Item: Sendable>: Sendable {
     private(set) var generation = 0
     private(set) var items: [Item] = []
     private(set) var loaded = false
+    /// The last fetch for this account failed: the screen shows an error with Try again, not "No pending invitations".
+    private(set) var failed = false
 
     /// What the screen shows for the account that is signed in now: nothing for anybody else.
     func visible(for current: String?) -> [Item] {
@@ -215,6 +217,7 @@ struct InvitationListState<Item: Sendable>: Sendable {
         guard ticket.owner == owner, ticket.generation == generation else { return false }
         items = result ?? []
         loaded = true
+        failed = result == nil
         return true
     }
 
@@ -225,6 +228,7 @@ struct InvitationListState<Item: Sendable>: Sendable {
         owner = nil
         items = []
         loaded = false
+        failed = false
         generation += 1
     }
 }

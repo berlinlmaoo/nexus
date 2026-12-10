@@ -67,11 +67,11 @@ export function PendingInvitationsCard({ workspaceId, myRole }: { workspaceId?: 
                 <span className="flex-1 sm:hidden" />
                 {manageable && (
                   <>
-                    <button type="button" disabled={rowBusy} onClick={() => reinvite.mutate(inv)} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-semibold transition hover:bg-accent disabled:opacity-50 pointer-coarse:min-h-[44px]" title={t("Send the invitation again (new 14-day expiry)")}>
-                      {reinvite.isPending && reinvite.variables?.id === inv.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5" />} {t("Re-invite")}
+                    <button type="button" disabled={rowBusy} onClick={() => reinvite.mutate(inv)} className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-semibold transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-[44px]" title={t("Send the invitation again (new 14-day expiry)")}>
+                      {reinvite.isPending && reinvite.variables?.id === inv.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RotateCw className="h-3.5 w-3.5" aria-hidden />} {t("Re-invite")}
                     </button>
-                    <button type="button" disabled={rowBusy} onClick={() => { if (confirm(t("Cancel the invitation to {name}?", { name }))) cancel.mutate(inv); }} className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive disabled:opacity-50 pointer-coarse:min-h-[44px]">
-                      {cancel.isPending && cancel.variables?.id === inv.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />} {t("Cancel")}
+                    <button type="button" disabled={rowBusy} onClick={() => { if (confirm(t("Cancel the invitation to {name}?", { name }))) cancel.mutate(inv); }} className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-[44px]">
+                      {cancel.isPending && cancel.variables?.id === inv.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <X className="h-3.5 w-3.5" aria-hidden />} {t("Cancel")}
                     </button>
                   </>
                 )}
