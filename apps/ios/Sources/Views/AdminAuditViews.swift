@@ -21,8 +21,7 @@ struct AdminAuditSection: View {
     @Environment(AuthStore.self) private var auth
     @Environment(AppRouter.self) private var router
     /// The list, its total, the offline copy and the error or refusal: see `AuditPageState`.
-    @State private var shown = AuditPageState<AuditLog>()
-    @State private var loading = true
+    @State private var shown = AuditPageState<AuditLog>(loading: true)
     @State private var loadingMore = false
     @State private var query = ""
     /// nil is "All". Values are the route's `action` param, which it matches exactly.
@@ -68,6 +67,7 @@ struct AdminAuditSection: View {
         nonmutating set { shown.reachedEnd = newValue }
     }
     private var cachedFrom: Date? { shown.cachedFrom }
+    private var loading: Bool { shown.loading }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFiltering: Bool { action != nil || !trimmedQuery.isEmpty }
@@ -147,7 +147,7 @@ struct AdminAuditSection: View {
     // MARK: list
 
     @ViewBuilder private var content: some View {
-        if loading && logs.isEmpty {
+        if shown.showsSpinner {
             ProgressView().tint(NX.violetText).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if shown.denied {
             // The server refused this account (401/403): the app's no-access state, no retry.
@@ -233,8 +233,11 @@ struct AdminAuditSection: View {
     private func reload() async {
         generation += 1
         let gen = generation
-        loading = true; shown.error = nil
+        shown.reloadStarted()
         newerWaiting = false
+        // Every way out below ends this reload's spinner if it is still the newest one, including an
+        // answer dropped because a refusal ended its epoch (`AuditPageState.reloadSettled`).
+        defer { shown.reloadSettled(isNewest: gen == generation) }
         // Only the unfiltered first page is kept on disk: it is the one somebody opens the tab to
         // see, and a filtered page from a week ago shown as "the answer" would be misleading.
         let cacheable = !isFiltering
@@ -252,10 +255,7 @@ struct AdminAuditSection: View {
             // (a new filter, a pull to refresh): it empties the list and the copy on disk. Only an
             // ordinary error is dropped when it belongs to an older load.
             switch accessFailed(error, epoch: epoch, sameLoad: gen == generation) {
-            case .denied:
-                if gen == generation { loading = false }
-                return
-            case .stale:
+            case .denied, .stale:
                 return
             case .ordinary:
                 // Only a failure where nobody answered falls back to the copy on disk.
@@ -266,7 +266,6 @@ struct AdminAuditSection: View {
                 }
             }
         }
-        loading = false
     }
 
     private func loadMore() async {

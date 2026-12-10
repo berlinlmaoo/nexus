@@ -74,6 +74,26 @@ struct AuditPageState<Log> {
     var error: String?
     /// The server refused this reader (401/403). Nothing of the log is kept in memory or on disk.
     var denied = false
+    /// A reload is fetching the first page. Only the newest reload clears it, and it does on every
+    /// outcome (see `reloadSettled`).
+    var loading = false
+
+    /// The full-screen spinner: a reload in flight with nothing on screen yet. Once the newest reload
+    /// has settled, a denied list shows the no-access state instead.
+    var showsSpinner: Bool { loading && logs.isEmpty }
+
+    mutating func reloadStarted() {
+        loading = true
+        error = nil
+    }
+
+    /// Ends a reload. An older reload finishing must not hide the newer one's spinner, so only the
+    /// newest settles `loading`. It settles on every outcome: success, an ordinary error, an answer
+    /// from an epoch a refusal has ended, and a refusal. Otherwise a revoked screen could keep its
+    /// spinner over the no-access state, and the quiet refresh (which waits for `loading`) would stop.
+    mutating func reloadSettled(isNewest: Bool) {
+        if isNewest { loading = false }
+    }
 
     /// A first page from the server. False, and nothing changes, when the request is from an epoch
     /// that a refusal has ended.

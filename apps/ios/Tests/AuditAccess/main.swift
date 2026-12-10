@@ -182,5 +182,62 @@ do {
     check(!s.denied && s.logs == savedRows && onDisk(), "ended-epoch 403 changes nothing")
 }
 
+// 11. Review 3: an OLD reload is denied while the newest reload is still in flight. The newest
+//     reload then ends (ordinary error, an answer from the ended epoch, success from the ended epoch,
+//     or a 403 of its own): its spinner is always cleared, so the no-access state shows and the quiet
+//     refresh (which waits for `loading`) runs again. Mirrors AdminAuditSection.reload: reloadStarted,
+//     failed(sameLoad:), and a deferred reloadSettled(isNewest:).
+enum NewestEnd { case offline, serverError, staleSuccess, ownDenial }
+for end in [NewestEnd.offline, .serverError, .staleSuccess, .ownDenial] {
+    var s = loadedState()
+    s.reloadStarted()                              // reload A (generation 1)
+    let epochA = AuditAccess.epoch
+    s.reloadStarted()                              // reload B (generation 2), same epoch
+    let epochB = AuditAccess.epoch
+    check(s.failed(APIError.http(403, nil), epoch: epochA, sameLoad: false) == .denied, "old reload denied")
+    s.reloadSettled(isNewest: false)               // A ends: not the newest
+    check(s.loading, "\(end): newest reload still in flight after the old one ends")
+    switch end {
+    case .offline:
+        check(s.failed(APIError.offline, epoch: epochB, sameLoad: true) == .stale, "offline after revoke: stale")
+    case .serverError:
+        check(s.failed(APIError.http(500, nil), epoch: epochB, sameLoad: true) == .stale, "500 after revoke: stale")
+    case .staleSuccess:
+        check(!s.loaded(savedRows, total: 2, reachedEnd: true, epoch: epochB), "200 after revoke: refused")
+    case .ownDenial:
+        check(s.failed(APIError.http(403, nil), epoch: epochB, sameLoad: true) == .stale, "second 403 in ended epoch: stale")
+    }
+    s.reloadSettled(isNewest: true)                // B ends: the newest
+    check(!s.loading, "\(end): loading cleared")
+    check(!s.showsSpinner, "\(end): no spinner over the no-access state")
+    check(s.denied && s.logs.isEmpty && !onDisk(), "\(end): forbidden view, no rows, no cache")
+}
+
+// The same when the newest reload started after the refusal (a new epoch) and fails ordinarily:
+// loading is cleared and the screen still says no access (the refusal stands until a success).
+do {
+    var s = loadedState()
+    s.refreshFailed(APIError.http(403, nil), epoch: AuditAccess.epoch)
+    s.reloadStarted()
+    let e = AuditAccess.epoch
+    check(s.failed(APIError.offline, epoch: e, sameLoad: true) == .ordinary, "new-epoch offline: ordinary")
+    s.reloadFailed(APIError.offline, epoch: e, message: "offline") { cachedPage() }
+    s.reloadSettled(isNewest: true)
+    check(!s.loading && !s.showsSpinner && s.denied && s.logs.isEmpty, "new-epoch offline: no spinner, still denied")
+}
+
+// Next page and quiet refresh denied while a reload is in flight: they never touch `loading`, the
+// newest reload still settles it, and nothing else holds the quiet refresh back.
+for path in ["next page", "quiet refresh"] {
+    var s = loadedState()
+    s.reloadStarted()
+    let e = AuditAccess.epoch
+    check(s.failed(APIError.http(403, nil), epoch: e, sameLoad: false) == .denied, "\(path) denied during reload")
+    check(s.loading, "\(path): reload's loading untouched by the page or refresh")
+    check(s.failed(APIError.offline, epoch: e, sameLoad: true) == .stale, "\(path): reload's later failure is stale")
+    s.reloadSettled(isNewest: true)
+    check(!s.loading && !s.showsSpinner && s.denied, "\(path): spinner cleared, forbidden view shows")
+}
+
 AuditAccess.revoke()
 print("Audit access: \(count) checks passed")
