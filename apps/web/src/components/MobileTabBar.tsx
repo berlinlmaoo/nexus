@@ -20,6 +20,8 @@ import { navGroups } from "@/components/nav-groups";
 import { usePrinting } from "@/lib/print-api";
 import { thumbUrl } from "@/lib/thumb";
 import { openGlobalSearch } from "@/lib/search-event";
+import { WhatsNewIconGlyph } from "@/components/WhatsNewDialog";
+import { openWhatsNew, WHATS_NEW_VERSION } from "@/lib/whats-new";
 
 /* Primary destinations live in the floating bar; everything else lives in the
    "More" glass sheet (replaces the old left slide-out sidebar on mobile). */
@@ -325,6 +327,17 @@ function MoreSheet({ open, onClose, isActive, unread, chatUnread }: { open: bool
                 <Languages className="h-[18px] w-[18px]" />
                 <span className="flex-1 text-left">{t("Language")}</span>
                 <span className="text-xs font-medium text-muted-foreground">{lang === "id" ? "Bahasa Indonesia" : "English"}</span>
+              </button>
+              {/* This release's notes, any time (iOS and Android: More › What's new). The sheet closes first, so the
+                  dialog is the only modal on screen. */}
+              <button
+                type="button"
+                onClick={() => { onClose(); window.setTimeout(openWhatsNew, 0); }}
+                className="mt-2 flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border/60 bg-background/40 px-3 py-3 text-sm font-semibold text-foreground transition-colors hover:bg-accent active:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                <WhatsNewIconGlyph className="h-[18px] w-[18px]" aria-hidden />
+                <span className="flex-1 text-left">{t("What's new")}</span>
+                <span className="text-xs font-medium text-muted-foreground">{t("NEXUS {version}", { version: WHATS_NEW_VERSION })}</span>
               </button>
               <button
                 onClick={handleLogout}

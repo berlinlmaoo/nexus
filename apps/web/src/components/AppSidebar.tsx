@@ -27,6 +27,8 @@ import { thumbUrl } from "@/lib/thumb";
 import { modKey } from "@/lib/keyboard";
 import { openGlobalSearch } from "@/lib/search-event";
 import { openShortcutsHelp } from "@/components/ShortcutsHelp";
+import { WhatsNewIconGlyph } from "@/components/WhatsNewDialog";
+import { openWhatsNew } from "@/lib/whats-new";
 
 
 export function AppSidebar() {
@@ -224,6 +226,16 @@ export function AppSidebar() {
             className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:hidden"
           >
             <Keyboard className="h-4 w-4" />
+          </button>
+          {/* This release's notes, any time (iOS and Android: More › What's new). */}
+          <button
+            type="button"
+            onClick={openWhatsNew}
+            aria-label={t("What's new")}
+            title={t("What's new")}
+            className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:hidden"
+          >
+            <WhatsNewIconGlyph className="h-4 w-4" aria-hidden />
           </button>
           {/* Language / Bahasa: flips the interface between Indonesian and English (lib/lang.ts). */}
           <button

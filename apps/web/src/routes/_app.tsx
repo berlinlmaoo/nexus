@@ -10,6 +10,7 @@ import { MobileTabBar } from "@/components/MobileTabBar";
 import { AttendanceReminderModal } from "@/components/attendance/AttendanceReminderModal";
 import { AnnouncementModal } from "@/components/AnnouncementModal";
 import { AppStoreModal } from "@/components/AppStoreModal";
+import { WhatsNewHost } from "@/components/WhatsNewDialog";
 import { XpPenaltyModal } from "@/components/XpPenaltyModal";
 import { RealtimeProvider } from "@/lib/realtime";
 import { ChatUnreadTitle } from "@/lib/chat-unread";
@@ -160,6 +161,8 @@ function AppLayout() {
         <GideonLauncher />
         <AttendanceReminderModal />
         <AnnouncementModal />
+        {/* "What's new" once per version after sign-in, and from the menu (iOS/Android parity). */}
+        <WhatsNewHost />
         <AppStoreModal />
         <XpPenaltyModal />
         {/* Z Vault uploads: here, above every route, so they keep going wherever the person goes. */}

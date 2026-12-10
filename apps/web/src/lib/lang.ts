@@ -50,6 +50,7 @@ import { ID_GIDEON_CREDITS } from "@/lib/i18n/id-gideon-credits";
 import { ID_MCP_SILK } from "@/lib/i18n/id-mcp-silk";
 import { ID_PRINT } from "@/lib/i18n/id-print";
 import { ID_COMPLIANCE } from "@/lib/i18n/id-compliance";
+import { ID_WHATS_NEW } from "@/lib/i18n/id-whats-new";
 import { ID_GIDEON_REVIEW } from "@/lib/i18n/id-gideon-review";
 import { ID_TASK_VIEWS } from "@/lib/i18n/id-task-views";
 import { ID_QAFIX_PERM } from "@/lib/i18n/id-qafix-perm";
@@ -145,6 +146,8 @@ Object.assign(ID, ID_PAGE_TITLES);
 Object.assign(ID, ID_PRINT);
 // Privacy / Terms links and the sign-up consent (App Store compliance, 24 Nov 2026).
 Object.assign(ID, ID_COMPLIANCE);
+// "What's new" after an update, as on iOS and Android (10 Dec 2026).
+Object.assign(ID, ID_WHATS_NEW);
 
 function read(): Lang {
   try {

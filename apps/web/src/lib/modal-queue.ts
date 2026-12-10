@@ -10,11 +10,12 @@ import { useEffect, useSyncExternalStore } from "react";
  * ones behind it back, so a promo never flashes up and then vanishes when the XP alert's data arrives.
  * The modal on screen keeps its turn until it closes (no pre-emption).
  *
- * Order (lower first): XP cut 10 · announcement / warning letter 20 · attendance reminder 30 · App Store 40.
+ * Order (lower first): XP cut 10 · announcement / warning letter 20 · attendance reminder 30 · What's new 35 ·
+ * App Store 40. What's new comes once per version, so it goes before the promo that returns every visit.
  * iOS/Android follow the same order for their start-up sheets.
  */
 export type ModalState = "want" | "pending" | "idle";
-export const MODAL_ORDER = { xpPenalty: 10, announcement: 20, attendanceReminder: 30, appStore: 40 } as const;
+export const MODAL_ORDER = { xpPenalty: 10, announcement: 20, attendanceReminder: 30, whatsNew: 35, appStore: 40 } as const;
 
 const entries = new Map<string, { order: number; state: ModalState }>();
 let holder: string | null = null;
