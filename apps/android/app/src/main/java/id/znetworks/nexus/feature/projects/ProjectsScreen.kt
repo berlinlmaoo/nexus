@@ -487,6 +487,9 @@ fun ProjectsScreen(onOpenProject: (String) -> Unit, onOpenTask: (String) -> Unit
                 }
             }
         }
+        if (statusFiltered && q.isEmpty() && drag.needsRootDropTarget(tree, s.canManage)) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(16.dp)) { NoFolderStrip(actions) }
+        }
         DragGhost(drag, origin)
         androidx.compose.material3.SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }

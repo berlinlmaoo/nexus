@@ -1,5 +1,7 @@
 package id.znetworks.nexus.feature.projects
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -80,6 +82,37 @@ class FolderTreeTest {
         assertEquals(listOf("a"), t.visibleFolders(null, false, false).map { it.id })
         assertTrue(t.visibleFolders("c", false, false).isEmpty())
         assertEquals(listOf("d"), t.visibleFolders("c", true, false).map { it.id })
+    }
+
+    @Test fun rootDropTargetWhileDraggingFilteredResults() {
+        val filtered = FolderTree(folders, listOf(projects[0]))
+        val drag = TreeDrag()
+        val drops = mutableListOf<Pair<TreeDrag.Item, String?>>()
+        drag.onDrop = { item, target -> drops.add(item to target) }
+        val item = TreeDrag.ProjectItem(projects[0])
+        assertFalse(drag.needsRootDropTarget(filtered, canManage = true))
+
+        drag.start(item, Offset.Zero)
+        assertTrue(drag.needsRootDropTarget(filtered, canManage = true))
+        assertFalse(drag.needsRootDropTarget(filtered, canManage = false))
+        assertFalse(drag.needsRootDropTarget(FolderTree(folders), canManage = true))
+        assertFalse(drag.needsRootDropTarget(t, canManage = true))
+        drag.cancel()
+        assertFalse(drag.needsRootDropTarget(filtered, canManage = true))
+        assertTrue(drops.isEmpty())
+
+        drag.start(item, Offset.Zero)
+        drag.targets[TreeDrag.key("tree", "a")] = Rect(0f, 0f, 20f, 20f)
+        drag.targets[TreeDrag.ROOT] = Rect(0f, 10f, 20f, 20f)
+        drag.move(Offset(10f, 15f))
+        drag.end()
+        assertEquals(listOf(item to null), drops)
+        assertFalse(drag.needsRootDropTarget(filtered, canManage = true))
+
+        drag.start(TreeDrag.FolderItem(folders[0]), Offset.Zero)
+        assertFalse(drag.needsRootDropTarget(filtered, canManage = true))
+        drag.start(TreeDrag.FolderItem(folders[1]), Offset.Zero)
+        assertTrue(drag.needsRootDropTarget(filtered, canManage = true))
     }
 
     @Test fun menusAndRoles() {
