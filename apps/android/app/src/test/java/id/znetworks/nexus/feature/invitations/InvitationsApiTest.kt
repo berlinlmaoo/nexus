@@ -21,31 +21,29 @@ class InvitationsApiTest {
     private fun MockWebServer.respond(body: String, status: Int = 200) =
         enqueue(MockResponse.Builder().code(status).body(body).build())
 
-    @Test fun recipientReadsEligibilityAndExplicitlyChoosesWhetherToAbsorb() = runTest {
+    @Test fun recipientCanAcceptWithOrWithoutOneNamedWorkspaceDeletion() = runTest {
         MockWebServer().use { server ->
             server.start()
             val api = InvitationsApi(client(server))
-            server.respond("""{"invitations":[{"id":"i","version":7,"workspaceId":"w","workspaceName":"Team","role":"STAFF","suggestAbsorbPersonalWorkspace":true,"inviter":{"id":"u"},"expiresAt":"2026-12-23T00:00:00Z"}]}""")
+            server.respond("""{"invitations":[{"id":"i","version":7,"workspaceId":"w","workspaceName":"Team","role":"STAFF","suggestAbsorbPersonalWorkspace":true,"deletableWorkspaces":[{"id":"p","name":"Personal"},{"id":"q","name":"Studio"}],"inviter":{"id":"u"},"expiresAt":"2026-12-23T00:00:00Z"}]}""")
             val invitation = api.mine().single()
             assertTrue(invitation.suggestAbsorbPersonalWorkspace)
             assertEquals(7, invitation.version)
             assertEquals("/api/workspaces/invitations", server.takeRequest().target)
 
-            server.respond("""{"eligible":false,"personalWorkspace":null}""")
-            assertNull(api.eligibility().personalWorkspace)
-            assertEquals("/api/workspaces/join", server.takeRequest().target)
-            server.respond("""{"eligible":true,"personalWorkspace":{"id":"p","name":"Personal"}}""")
-            assertEquals("p", api.eligibility().personalWorkspace?.id)
-            server.takeRequest()
+            val personal = invitation.deletableWorkspaces.first()
+            assertEquals(InvitationWorkspace("p", "Personal"), personal)
 
-            listOf(false, true).forEach { consent ->
-                server.respond("""{"status":"accepted","workspaceId":"w","workspaceName":"Team","absorbed":[],"kept":["Personal"]}""")
-                assertEquals(listOf("Personal"), api.accept(invitation.id, invitation.version, consent).kept)
-                val accept = server.takeRequest()
-                assertEquals("POST", accept.method)
-                assertEquals("/api/workspaces/invitations/i/accept", accept.target)
-                assertEquals("""{"version":7,"absorbPersonalWorkspace":$consent}""", accept.body?.utf8())
-            }
+            server.respond("""{"status":"accepted","workspaceId":"w","workspaceName":"Team","deletedWorkspace":null}""")
+            assertNull(api.accept(invitation.id, invitation.version).deletedWorkspace)
+            val accept = server.takeRequest()
+            assertEquals("POST", accept.method)
+            assertEquals("/api/workspaces/invitations/i/accept", accept.target)
+            assertEquals("""{"version":7}""", accept.body?.utf8())
+
+            server.respond("""{"status":"accepted","workspaceId":"w","workspaceName":"Team","deletedWorkspace":{"id":"p","name":"Personal"}}""")
+            assertEquals(personal, api.accept(invitation.id, invitation.version, personal.id).deletedWorkspace)
+            assertEquals("""{"version":7,"deleteWorkspaceId":"p"}""", server.takeRequest().body?.utf8())
 
             server.respond("""{"status":"declined"}""")
             api.decline(invitation.id, invitation.version)
@@ -86,9 +84,29 @@ class InvitationsApiTest {
             server.start()
             val api = InvitationsApi(client(server))
             server.respond("""{"code":"INVITATION_CHANGED","status":"changed","version":8}""", 409)
-            val error = runCatching { api.accept("i", 7, false) }.exceptionOrNull() as ApiError.Http
+            val error = runCatching { api.accept("i", 7) }.exceptionOrNull() as ApiError.Http
             assertTrue(error.invitationChanged)
             assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun deletionRefusalsKeepTheInvitationActionSeparateFromVersionConflicts() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val api = InvitationsApi(client(server))
+            val refusals = mapOf(
+                "INVALID_DELETE_WORKSPACE_ID" to 400,
+                "DELETE_WORKSPACE_ID_REQUIRED" to 400,
+                "DELETE_WORKSPACE_NOT_ELIGIBLE" to 409,
+            )
+            refusals.forEach { (code, status) ->
+                server.respond("""{"error":"This workspace cannot be deleted","code":"$code"}""", status)
+                val error = runCatching { api.accept("i", 7, "p") }.exceptionOrNull() as ApiError.Http
+                assertTrue(error.invitationDeletionRefused)
+                assertFalse(error.invitationChanged)
+                assertEquals("This workspace cannot be deleted", error.serverMessage)
+            }
+            assertEquals(refusals.size, server.requestCount)
         }
     }
 

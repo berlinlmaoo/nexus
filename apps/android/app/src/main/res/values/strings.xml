@@ -3360,9 +3360,9 @@
     <string name="wi_decline">Decline</string>
     <string name="wi_accept_question">Join %1$s?</string>
     <string name="wi_decline_question">Decline the invitation to %1$s?</string>
-    <string name="wi_absorb">Leave and delete my empty personal workspace, %1$s</string>
+    <string name="wi_delete_choice">Also delete my empty workspace, %1$s</string>
     <string name="wi_joined">You joined %1$s.</string>
-    <string name="wi_joined_kept">You joined %1$s. Your previous workspace remains active.</string>
+    <string name="wi_deleted">%1$s was deleted.</string>
     <string name="wi_declined">You declined the invitation to %1$s.</string>
     <string name="wi_pending_title">Pending invitations</string>
     <string name="wi_cancel">Cancel invitation</string>
@@ -3381,4 +3381,6 @@
     <string name="wi_already_answered">This invitation was already answered or cancelled.</string>
     <string name="wi_version_required">Reload invitations before trying again.</string>
     <string name="wi_no_longer_valid">This invitation has expired. Ask for a new one.</string>
+    <string name="wi_accept_and_delete">Accept and delete</string>
+    <string name="wi_delete_refused">This workspace cannot be deleted. You can still accept the invitation.</string>
 </resources>

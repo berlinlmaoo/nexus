@@ -164,45 +164,49 @@ fun InvitationsScreen(focusId: String?, onBack: () -> Unit, onAccepted: (Accepte
 
     decision?.let { choice ->
         val inv = choice.invitation
-        var eligibilityLoading by remember(inv.id, choice.accept) { mutableStateOf(choice.accept) }
-        var personal by remember(inv.id) { mutableStateOf<PersonalWorkspace?>(null) }
-        var absorb by rememberSaveable(inv.id) { mutableStateOf(inv.suggestAbsorbPersonalWorkspace) }
-        LaunchedEffect(inv.id, choice.accept) {
-            if (choice.accept) {
-                // A failed eligibility read cannot enable the optional destructive choice.
-                personal = try { api.eligibility().personalWorkspace } catch (_: ApiError) { null }
-                eligibilityLoading = false
-            }
+        val options = if (choice.accept) inv.deletableWorkspaces else emptyList()
+        var deletionError by remember(inv.id, inv.version) { mutableStateOf<String?>(null) }
+        var deleteWorkspaceId by rememberSaveable(inv.id, inv.version) {
+            mutableStateOf(options.singleOrNull()?.id?.takeIf { inv.suggestAbsorbPersonalWorkspace })
         }
         AlertDialog(
             onDismissRequest = { if (!busy) decision = null },
             title = { Text(stringResource(if (choice.accept) R.string.wi_accept else R.string.wi_decline)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(stringResource(if (choice.accept) R.string.wi_accept_question else R.string.wi_decline_question, inv.workspaceName))
-                    if (eligibilityLoading) CircularProgressIndicator()
-                    personal?.let { workspace ->
+                    deletionError?.let { Text(it, color = c.dangerText) }
+                    options.forEach { workspace ->
+                        val selected = deleteWorkspaceId == workspace.id
                         Row(
-                            Modifier.fillMaxWidth().toggleable(absorb, enabled = !busy, role = Role.Checkbox) { absorb = it },
+                            Modifier.fillMaxWidth().toggleable(selected, enabled = !busy, role = Role.Checkbox) { checked ->
+                                deleteWorkspaceId = if (checked) workspace.id else null
+                            },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Checkbox(absorb, onCheckedChange = null, enabled = !busy)
-                            Text(stringResource(R.string.wi_absorb, workspace.name))
+                            Checkbox(selected, onCheckedChange = null, enabled = !busy)
+                            Text(stringResource(R.string.wi_delete_choice, workspace.name))
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(enabled = !busy && !eligibilityLoading, onClick = {
+                val label = when {
+                    !choice.accept -> R.string.wi_decline
+                    deleteWorkspaceId != null -> R.string.wi_accept_and_delete
+                    else -> R.string.wi_accept
+                }
+                TextButton(enabled = !busy, onClick = {
                     busy = true
                     error = null
                     notice = null
-                    val doAbsorb = personal != null && absorb
+                    deletionError = null
+                    val selectedWorkspace = deleteWorkspaceId
                     scope.launch {
                         try {
                             if (choice.accept) {
-                                val result = api.accept(inv.id, inv.version, doAbsorb)
+                                val result = api.accept(inv.id, inv.version, selectedWorkspace)
                                 onAccepted(result)
                             } else {
                                 api.decline(inv.id, inv.version)
@@ -212,6 +216,11 @@ fun InvitationsScreen(focusId: String?, onBack: () -> Unit, onAccepted: (Accepte
                                 refresh++
                             }
                         } catch (e: ApiError) {
+                            if (e.invitationDeletionRefused) {
+                                deleteWorkspaceId = null
+                                deletionError = e.invitationMessage(res)
+                                return@launch
+                            }
                             error = e.invitationMessage(res)
                             if (e is ApiError.Http && e.status in setOf(404, 409, 410)) {
                                 invitations = null
@@ -221,10 +230,10 @@ fun InvitationsScreen(focusId: String?, onBack: () -> Unit, onAccepted: (Accepte
                             }
                         } finally {
                             busy = false
-                            decision = null
+                            if (deletionError == null) decision = null
                         }
                     }
-                }) { Text(stringResource(if (choice.accept) R.string.wi_accept else R.string.wi_decline)) }
+                }) { Text(stringResource(label)) }
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { decision = null }) { Text(stringResource(R.string.cancel)) }

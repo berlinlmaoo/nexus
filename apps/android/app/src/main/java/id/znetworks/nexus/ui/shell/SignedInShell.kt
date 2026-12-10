@@ -493,18 +493,18 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
             }
             composable("invitations?id={id}", arguments = listOf(androidx.navigation.navArgument("id") { defaultValue = "" })) { entry ->
                 InvitationsScreen(entry.arguments?.getString("id")?.takeIf { it.isNotBlank() }, onBack = { nav.popBackStack() }) { result ->
-                    // The server chooses the oldest remaining membership. Reload destinations and their access checks.
+                    // Reload destinations and access checks after membership changes.
                     container.viewer.reset()
-                    if (result.absorbed.isNotEmpty()) {
+                    if (result.deletedWorkspace != null) {
                         container.responseCache.clearAll()
                         container.calendar.clear()
                     }
                     container.refreshCalendarWidgets(force = true)
                     container.badges.refresh()
-                    invitationNotice = context.getString(
-                        if (result.absorbed.isNotEmpty() && result.kept.isEmpty()) R.string.wi_joined else R.string.wi_joined_kept,
-                        result.workspaceName,
-                    )
+                    val joined = context.getString(R.string.wi_joined, result.workspaceName)
+                    invitationNotice = result.deletedWorkspace?.let {
+                        "$joined\n${context.getString(R.string.wi_deleted, it.name)}"
+                    } ?: joined
                     Tab.entries.forEach { nav.clearBackStack(it.route) }
                     nav.navigate(Tab.HOME.route) {
                         popUpTo(nav.graph.findStartDestination().id) { inclusive = true }

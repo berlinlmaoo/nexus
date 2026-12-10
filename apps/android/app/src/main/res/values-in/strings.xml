@@ -3307,9 +3307,9 @@
     <string name="wi_decline">Tolak</string>
     <string name="wi_accept_question">Bergabung dengan %1$s?</string>
     <string name="wi_decline_question">Tolak undangan ke %1$s?</string>
-    <string name="wi_absorb">Tinggalkan dan hapus workspace pribadi saya yang kosong, %1$s</string>
+    <string name="wi_delete_choice">Hapus juga workspace kosong saya, %1$s</string>
     <string name="wi_joined">Anda sudah bergabung dengan %1$s.</string>
-    <string name="wi_joined_kept">Anda sudah bergabung dengan %1$s. Workspace sebelumnya tetap aktif.</string>
+    <string name="wi_deleted">%1$s telah dihapus.</string>
     <string name="wi_declined">Anda menolak undangan ke %1$s.</string>
     <string name="wi_pending_title">Undangan tertunda</string>
     <string name="wi_cancel">Batalkan undangan</string>
@@ -3328,4 +3328,6 @@
     <string name="wi_already_answered">Undangan ini sudah dijawab atau dibatalkan.</string>
     <string name="wi_version_required">Muat ulang daftar undangan sebelum mencoba lagi.</string>
     <string name="wi_no_longer_valid">Undangan ini sudah kedaluwarsa. Minta undangan baru.</string>
+    <string name="wi_accept_and_delete">Terima dan hapus</string>
+    <string name="wi_delete_refused">Workspace ini tidak dapat dihapus. Anda masih bisa menerima undangan ini.</string>
 </resources>

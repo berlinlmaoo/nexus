@@ -43,6 +43,7 @@ data class WorkspaceInvitation(
     val workspaceName: String,
     val role: String,
     val suggestAbsorbPersonalWorkspace: Boolean = false,
+    val deletableWorkspaces: List<InvitationWorkspace> = emptyList(),
     val inviter: InvitationPerson,
     val expiresAt: String,
 )
@@ -59,18 +60,15 @@ data class PendingWorkspaceInvitation(
     val expired: Boolean = false,
 )
 
-@Serializable data class PersonalWorkspace(val id: String, val name: String)
-@Serializable data class JoinEligibility(val personalWorkspace: PersonalWorkspace? = null)
+@Serializable data class InvitationWorkspace(val id: String, val name: String)
 @Serializable data class MyInvitations(val invitations: List<WorkspaceInvitation>)
 @Serializable data class PendingInvitations(val invitations: List<PendingWorkspaceInvitation>)
 @Serializable
 data class AcceptedInvitation(
     val workspaceId: String,
     val workspaceName: String,
-    val absorbed: List<String> = emptyList(),
-    val kept: List<String> = emptyList(),
+    val deletedWorkspace: InvitationWorkspace? = null,
 )
-@Serializable private data class AcceptInvitationBody(val version: Int, val absorbPersonalWorkspace: Boolean)
 
 class InvitationsApi(private val api: ApiClient) {
     private val inbox = "/api/workspaces/invitations"
@@ -78,11 +76,12 @@ class InvitationsApi(private val api: ApiClient) {
 
     suspend fun mine() = api.get(inbox, MyInvitations.serializer()).invitations
 
-    suspend fun eligibility() = api.get("/api/workspaces/join", JoinEligibility.serializer())
-
-    suspend fun accept(id: String, version: Int, absorb: Boolean) = api.send(
+    suspend fun accept(id: String, version: Int, deleteWorkspaceId: String? = null) = api.send(
         Request.Builder().url(actionUrl(id, "accept"))
-            .post(api.json.encodeToString(AcceptInvitationBody.serializer(), AcceptInvitationBody(version, absorb)).toJsonBody())
+            .post(buildJsonObject {
+                put("version", version)
+                deleteWorkspaceId?.let { put("deleteWorkspaceId", it) }
+            }.toString().toJsonBody())
             .build(),
         AcceptedInvitation.serializer(),
     )
