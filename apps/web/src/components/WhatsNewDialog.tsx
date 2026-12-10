@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useState, type ComponentType } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useState,
+  type ComponentType,
+} from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -34,7 +42,7 @@ import {
   OPEN_WHATS_NEW_EVENT,
   WHATS_NEW_VERSION,
   markWhatsNewSeen,
-  whatsNewDue,
+  whatsNewQueueState,
   whatsNewEntries,
   type WhatsNewEntry,
   type WhatsNewIcon,
@@ -90,15 +98,9 @@ export function WhatsNewHost() {
   });
   const user = profile.data?.user;
   const userId = user?.id ?? "";
-  // The first-run wizard (OnboardingWizard: no onboarding yet or no photo) comes first and is not dismissable;
-  // the notes wait for it rather than open underneath it, and show once the profile says onboarding is done.
-  const onboarding = !!user && !(user.onboardedAt && user.avatar);
-  const [due, setDue] = useState(false);
   const [asked, setAsked] = useState(false);
-
-  useEffect(() => {
-    setDue(userId && !onboarding ? whatsNewDue(storage(), userId) : false);
-  }, [userId, onboarding]);
+  // Bumped when the dialog closes, so the state below is read again after the seen version was stored.
+  const [closes, bumpCloses] = useReducer((n: number) => n + 1, 0);
 
   useEffect(() => {
     const onOpen = () => setAsked(true);
@@ -106,13 +108,20 @@ export function WhatsNewHost() {
     return () => window.removeEventListener(OPEN_WHATS_NEW_EVENT, onOpen);
   }, []);
 
-  // While the profile loads, hold the later start-up modals back instead of letting the App Store promo take
-  // the turn first.
-  const turn = useModalTurn("whatsNew", due ? "want" : profile.isPending ? "pending" : "idle");
+  // Derived in this render from the profile it has, never set later in an effect: an effect leaves one render in
+  // which the queue hears "idle" from a loaded profile, and the App Store promo takes the turn and keeps it.
+  const state = useMemo(
+    () => whatsNewQueueState({ profilePending: profile.isPending, user, storage: storage() }),
+    // `closes` re-reads storage after "seen" was written.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [profile.isPending, user?.id, user?.onboardedAt, user?.avatar, closes],
+  );
+  const due = state === "want";
+  const turn = useModalTurn("whatsNew", state);
 
   const close = useCallback(() => {
     if (userId) markWhatsNewSeen(storage(), userId);
-    setDue(false);
+    bumpCloses();
     setAsked(false);
   }, [userId]);
 

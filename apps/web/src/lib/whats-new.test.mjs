@@ -6,7 +6,9 @@ import {
   seenKey,
   whatsNewDue,
   whatsNewEntries,
+  whatsNewQueueState,
 } from "./whats-new.ts";
+import { createModalQueue } from "./modal-queue-core.ts";
 
 function memory() {
   const m = new Map();
@@ -62,5 +64,79 @@ const throwing = {
 };
 assert.equal(whatsNewDue(throwing, "u1"), false);
 markWhatsNewSeen(throwing, "u1");
+
+// Start-up queue, first visit, profile delayed while the App Store promo already waits (Argus, PR #14). Orders as in
+// lib/modal-queue.ts MODAL_ORDER: What's new 35, App Store 40.
+{
+  const store = memory();
+  const q = createModalQueue();
+  const me = { id: "u1", onboardedAt: "2026-12-01T00:00:00Z", avatar: "/a.png" };
+  const report = (profilePending, user) =>
+    q.set("whatsNew", 35, whatsNewQueueState({ profilePending, user, storage: store }));
+
+  // Both mount with the shell in one commit (What's new first in routes/_app.tsx; the promo reports "idle" on its
+  // first commit). The profile is still loading when the promo turns "want".
+  report(true, undefined);
+  q.set("appStore", 40, "idle");
+  q.set("appStore", 40, "want");
+  assert.equal(
+    whatsNewQueueState({ profilePending: true, user: undefined, storage: store }),
+    "pending",
+  );
+  assert.equal(q.holder(), null, "a loading What's new holds the waiting promo back");
+
+  // The profile arrives: the very next report is "want", never an "idle" in between.
+  assert.equal(whatsNewQueueState({ profilePending: false, user: me, storage: store }), "want");
+  report(false, me);
+  assert.equal(q.holder(), "whatsNew", "What's new shows first");
+
+  // Closed: seen is stored, What's new goes idle, and the promo gets its turn.
+  markWhatsNewSeen(store, "u1");
+  report(false, me);
+  assert.equal(q.holder(), "appStore", "the promo shows after What's new closes");
+
+  // Next visit (reload): nothing due, the promo is not held back.
+  const q2 = createModalQueue();
+  q2.set("appStore", 40, "want");
+  q2.set("whatsNew", 35, whatsNewQueueState({ profilePending: false, user: me, storage: store }));
+  assert.equal(q2.holder(), "appStore");
+}
+
+// Why the state is derived in the render and not set later in an effect: one "idle" between "pending" and "want"
+// (the previous WhatsNewHost) hands the waiting promo the turn, and it keeps it.
+{
+  const q = createModalQueue();
+  q.set("whatsNew", 35, "pending");
+  q.set("appStore", 40, "want");
+  q.set("whatsNew", 35, "idle");
+  q.set("whatsNew", 35, "want");
+  assert.equal(q.holder(), "appStore");
+}
+
+// Other answers of the queue state.
+assert.equal(
+  whatsNewQueueState({ profilePending: false, user: null, storage: memory() }),
+  "idle",
+  "no profile (signed out / error)",
+);
+assert.equal(
+  whatsNewQueueState({
+    profilePending: false,
+    user: { id: "u1", onboardedAt: null, avatar: null },
+    storage: memory(),
+  }),
+  "idle",
+  "onboarding wizard first",
+);
+assert.equal(
+  whatsNewQueueState({
+    profilePending: false,
+    user: { id: "u1", onboardedAt: "x", avatar: "y" },
+    storage: memory(),
+    version: "9.9.9",
+  }),
+  "idle",
+  "no notes for this version",
+);
 
 console.log("whats-new: ok");

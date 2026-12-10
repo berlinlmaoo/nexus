@@ -188,6 +188,27 @@ export function whatsNewDue(
   }
 }
 
+/**
+ * What the start-up queue is told (lib/modal-queue.ts), worked out in the same render as the profile it reads. It
+ * must never say "idle" before it knows: a modal behind it that already wants the turn (the App Store promo) would
+ * take it, and a turn once taken is kept until that modal closes. So: still loading, "pending" (holds the promo
+ * back); signed-in profile known, "want" or "idle" straight away.
+ */
+export function whatsNewQueueState(input: {
+  profilePending: boolean;
+  user: { id: string; onboardedAt?: string | null; avatar?: string | null } | null | undefined;
+  storage: StorageLike | null | undefined;
+  version?: string;
+}): "want" | "pending" | "idle" {
+  if (input.profilePending) return "pending";
+  const user = input.user;
+  if (!user?.id) return "idle";
+  // The first-run wizard (OnboardingWizard: no onboarding yet or no photo) comes first and is not dismissable;
+  // the notes wait for it rather than open underneath it, and become due once the profile says it is done.
+  if (!(user.onboardedAt && user.avatar)) return "idle";
+  return whatsNewDue(input.storage, user.id, input.version) ? "want" : "idle";
+}
+
 /** Remembers that this person has seen this version's notes (Android `seen`, iOS onDismiss). */
 export function markWhatsNewSeen(
   storage: StorageLike | null | undefined,
