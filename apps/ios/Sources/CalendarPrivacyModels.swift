@@ -84,3 +84,22 @@ enum CalendarPrivacy {
         return p.private
     }
 }
+
+/// Orders the screen's GET against its PATCH. Both answer with the whole list, so whichever lands last
+/// would win: a GET that left before a save and returns after it would flip the saved switch back while the
+/// screen says it saved. Every save moves `revision` on (when it starts and when it ends), a load remembers
+/// the revision it started at, and its answer is used only if nothing was saved meanwhile. No load starts
+/// while a save runs: pull-to-refresh then simply ends, and the save's own answer is the fresh list.
+struct CalendarPrivacySync: Equatable {
+    private(set) var revision = 0
+    private(set) var saving = false
+
+    mutating func beginSave() { saving = true; revision += 1 }
+    mutating func endSave() { saving = false; revision += 1 }
+
+    /// The token to hand back to `accepts`, or nil when a save is running and the load should not start.
+    func beginLoad() -> Int? { saving ? nil : revision }
+
+    /// Whether a load that started with `token` may still replace the list.
+    func accepts(_ token: Int) -> Bool { !saving && token == revision }
+}

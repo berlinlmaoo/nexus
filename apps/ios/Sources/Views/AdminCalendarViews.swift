@@ -20,6 +20,8 @@ struct AdminCalendarSection: View {
     /// What the last save did ("Website is now private").
     @State private var notice: String?
     @State private var toast: FailureToastPayload?
+    /// Keeps a GET that started before or during a save from overwriting what the save returned.
+    @State private var sync = CalendarPrivacySync()
 
     private var projects: [CalendarSettingsPayload.Project] { data?.projects ?? [] }
     private var prefixes: [String] { data?.settings.privateNamePrefixes ?? [] }
@@ -207,12 +209,18 @@ struct AdminCalendarSection: View {
     // MARK: actions
 
     private func load() async {
+        // While a save runs a reload is skipped (the save answers with the whole list anyway), and a list
+        // that left before a save finished is dropped, so it can never flip a just-saved switch back.
+        guard let token = sync.beginLoad() else { loading = false; return }
         do {
-            data = try await APIClient.shared.calendarSettings()
+            let fresh = try await APIClient.shared.calendarSettings()
+            guard sync.accepts(token) else { loading = false; return }
+            data = fresh
             failure = nil
         } catch APIError.unauthorized {
             auth.logout()
         } catch {
+            guard sync.accepts(token) else { loading = false; return }
             failure = error
             // A list already on screen stays; a failed pull-to-refresh says so instead of looking current.
             if data != nil { toast = FailureToastPayload(title: String(format: T("Couldn't load %@"), T("the calendar settings")), error: error) }
@@ -223,8 +231,9 @@ struct AdminCalendarSection: View {
     private func save(_ p: CalendarSettingsPayload.Project, to on: Bool) async {
         guard saving == nil, on != p.private else { return }
         saving = (p.id, on)
+        sync.beginSave()
         notice = nil
-        defer { saving = nil }
+        defer { saving = nil; sync.endSave() }
         do {
             data = try await APIClient.shared.setCalendarProjectPrivate(projectId: p.id, isPrivate: on)
             let said = String(format: on ? T("%@ is now private") : T("%@ is no longer private"), p.name)
