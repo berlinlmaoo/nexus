@@ -146,5 +146,41 @@ for failure in [APIError.http(403, nil), APIError.unauthorized] {
     check(!AuditAccess.isCurrent(entryEpoch), "entry's epoch is over (its sheet closes, its 200 is ignored)")
 }
 
+// 10. Review 2: a 401/403 from a current access epoch denies even when the view's load generation
+//     has moved on (a newer reload started). Only ordinary errors and results are filtered by it.
+//     The same route serves reload, next page and quiet refresh (AdminAuditSection.accessFailed).
+for path in ["reload", "next page", "quiet refresh"] {
+    var s = loadedState()
+    let epochA = AuditAccess.epoch               // request A starts in load generation 1
+    // Reload B starts: generation 2. The epoch is unchanged: a new load is not a refusal.
+    check(AuditAccess.isCurrent(epochA), "\(path): a new load does not end the epoch")
+    let route = s.failed(APIError.http(403, nil), epoch: epochA, sameLoad: false)
+    check(route == .denied, "\(path): 403 from an older load still denies")
+    assertDenied(s, "\(path) 403 after a newer load started")
+}
+for failure in [APIError.unauthorized, APIError.http(401, nil)] {
+    var s = loadedState()
+    check(s.failed(failure, epoch: AuditAccess.epoch, sameLoad: false) == .denied, "401 from an older load denies")
+    assertDenied(s, "401 after a newer load started")
+}
+// Ordinary errors from an older load are dropped; from the current load they are the caller's.
+for failure: Error in [APIError.offline, APIError.http(500, nil), APIError.http(404, nil)] {
+    var s = loadedState()
+    check(s.failed(failure, epoch: AuditAccess.epoch, sameLoad: false) == .stale, "ordinary error, older load: dropped")
+    check(s.failed(failure, epoch: AuditAccess.epoch, sameLoad: true) == .ordinary, "ordinary error, current load: handled")
+    check(!s.denied && s.logs == savedRows && onDisk(), "ordinary error leaves list and cache")
+}
+// A 403 from an ended epoch (an earlier refusal) is stale, whatever the load.
+do {
+    var s = loadedState()
+    let old = AuditAccess.epoch
+    s.deny()
+    let e = AuditAccess.epoch
+    serverWrites(epoch: e)
+    check(s.loaded(savedRows, total: 2, reachedEnd: true, epoch: e), "access back")
+    check(s.failed(APIError.http(403, nil), epoch: old, sameLoad: true) == .stale, "403 from an ended epoch: stale")
+    check(!s.denied && s.logs == savedRows && onDisk(), "ended-epoch 403 changes nothing")
+}
+
 AuditAccess.revoke()
 print("Audit access: \(count) checks passed")

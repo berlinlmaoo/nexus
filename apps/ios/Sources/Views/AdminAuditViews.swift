@@ -104,7 +104,7 @@ struct AdminAuditSection: View {
         // one it sees made elsewhere, turns the row's "Restorable" into "Restored".
         .sheet(item: $opened) { log in
             AuditEntrySheet(log: log, onRestored: { restoredHere(log.id) },
-                            onDenied: { error, epoch in accessFailed(error, epoch: epoch) },
+                            onDenied: { error, epoch in _ = accessFailed(error, epoch: epoch) },
                             controlRoomTabs: controlRoomTabs, openTab: openTab)
                 .environment(auth).environment(router)
         }
@@ -248,15 +248,23 @@ struct AdminAuditSection: View {
             let rows = page.logs ?? []
             shown.loaded(rows, total: page.total, reachedEnd: isLastPage(page, received: rows.count), epoch: epoch)
         } catch {
-            guard gen == generation else { return }
-            // A 401/403 empties the list and the copy on disk (`AuditPageState.reloadFailed`); only a
-            // failure where nobody answered falls back to that copy.
-            shown.reloadFailed(error, epoch: epoch, message: FailureText.text(error)) {
-                guard cacheable, let hit = ResponseCache.decoded(AuditAccess.cacheKey, as: AuditLogsResponse.self)
-                else { return nil }
-                return (hit.value.logs ?? [], hit.value.total, hit.savedAt)
+            // A 401/403 from a current access epoch counts even when a newer reload has started since
+            // (a new filter, a pull to refresh): it empties the list and the copy on disk. Only an
+            // ordinary error is dropped when it belongs to an older load.
+            switch accessFailed(error, epoch: epoch, sameLoad: gen == generation) {
+            case .denied:
+                if gen == generation { loading = false }
+                return
+            case .stale:
+                return
+            case .ordinary:
+                // Only a failure where nobody answered falls back to the copy on disk.
+                shown.reloadFailed(error, epoch: epoch, message: FailureText.text(error)) {
+                    guard cacheable, let hit = ResponseCache.decoded(AuditAccess.cacheKey, as: AuditLogsResponse.self)
+                    else { return nil }
+                    return (hit.value.logs ?? [], hit.value.total, hit.savedAt)
+                }
             }
-            if shown.denied { opened = nil }
         }
         loading = false
     }
@@ -279,13 +287,12 @@ struct AdminAuditSection: View {
             total = page.total ?? total
             reachedEnd = isLastPage(page, received: logs.count) || (page.logs ?? []).isEmpty
         } catch {
-            // Stop asking rather than spin: the sentinel would fire again on the next layout pass
-            // and hammer a server that just failed. Pull to refresh starts over.
-            guard gen == generation, AuditAccess.isCurrent(epoch) else { return }
-            reachedEnd = true
-            // Refused mid-scroll: nothing already loaded stays either, and a quiet refresh already
-            // in flight can no longer bring it back (its epoch is over).
-            accessFailed(error, epoch: epoch)
+            // Refused mid-scroll: nothing already loaded stays either, even if a newer load started
+            // meanwhile, and a quiet refresh already in flight can no longer bring it back (its epoch
+            // is over). Any other failure only stops the paging of the load it belongs to: the
+            // sentinel would fire again on the next layout pass and hammer a server that just failed.
+            // Pull to refresh starts over.
+            if accessFailed(error, epoch: epoch, sameLoad: gen == generation) == .ordinary { reachedEnd = true }
         }
     }
 
@@ -313,8 +320,9 @@ struct AdminAuditSection: View {
             page = try await APIClient.shared.auditLogs(limit: window, offset: 0, action: action,
                                                         search: trimmedQuery, cache: !isFiltering, epoch: epoch)
         } catch {
-            guard gen == generation else { return }
-            accessFailed(error, epoch: epoch)
+            // A 401/403 from a current epoch denies even if a reload has started since; any other
+            // failure leaves the list as it is.
+            _ = accessFailed(error, epoch: epoch, sameLoad: gen == generation)
             return
         }
         // Started before a 401/403 (from a next page or an open entry) ended its epoch: the answer
@@ -340,11 +348,14 @@ struct AdminAuditSection: View {
         if !reachedEnd, let t = total, logs.count >= t { reachedEnd = true }
     }
 
-    /// A failed quiet read (next page, quiet refresh, the open entry). A 401/403 empties the list and
-    /// the disk copy, ends the access epoch and closes the entry sheet; anything else changes nothing.
-    private func accessFailed(_ error: Error, epoch: Int) {
-        shown.refreshFailed(error, epoch: epoch)
-        if shown.denied { opened = nil; newerWaiting = false }
+    /// A failed audit read, routed by `AuditPageState.failed`. A 401/403 from a current access epoch
+    /// empties the list and the disk copy, ends the epoch and closes the entry sheet, whatever load it
+    /// came from. The caller handles `.ordinary` and drops `.stale`.
+    @discardableResult
+    private func accessFailed(_ error: Error, epoch: Int, sameLoad: Bool = true) -> AuditPageState<AuditLog>.FailureRoute {
+        let route = shown.failed(error, epoch: epoch, sameLoad: sameLoad)
+        if route == .denied { opened = nil; newerWaiting = false }
+        return route
     }
 
     /// A restore made in the entry sheet, or one the sheet saw happen elsewhere: the row says

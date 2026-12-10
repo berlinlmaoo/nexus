@@ -59,6 +59,13 @@ enum AuditAccess {
 /// does to it (and to the copy on disk) can be checked without a simulator. Every method takes the
 /// epoch its request started in and ignores answers from an epoch that is over.
 struct AuditPageState<Log> {
+    /// What a failed audit read means for the screen, decided in this order: a 401/403 from a request
+    /// whose access epoch is still current denies, whichever load (reload, next page, quiet refresh,
+    /// open entry) it came from and even when a newer load has started since. Only then is the load
+    /// asked about: an ordinary error from a load that is no longer the one on screen, or from an
+    /// ended epoch, is dropped; one from the current load is the caller's to handle.
+    enum FailureRoute: Equatable { case denied, stale, ordinary }
+
     var logs: [Log] = []
     var total: Int?
     var reachedEnd = false
@@ -82,6 +89,14 @@ struct AuditPageState<Log> {
         return true
     }
 
+    /// Routes a failed read (see `FailureRoute`). `sameLoad`: the request belongs to the load on
+    /// screen (the view's generation has not moved on since it was sent).
+    mutating func failed(_ failure: Error, epoch: Int, sameLoad: Bool) -> FailureRoute {
+        guard AuditAccess.isCurrent(epoch) else { return .stale }
+        if AuditAccess.isDenied(failure) { deny(); return .denied }
+        return sameLoad ? .ordinary : .stale
+    }
+
     /// The reload failed. Denied: drop everything and say so. Otherwise the copy on disk when this
     /// list is the cacheable one (read only now, never after a refusal), else the error.
     mutating func reloadFailed(_ failure: Error, epoch: Int, message: String,
@@ -103,8 +118,7 @@ struct AuditPageState<Log> {
     /// A quiet refresh, a next page or an open entry failed. Denied: drop everything. Anything else
     /// leaves the list as it is; the next tick or a pull to refresh tries again.
     mutating func refreshFailed(_ failure: Error, epoch: Int) {
-        guard AuditAccess.isCurrent(epoch), AuditAccess.isDenied(failure) else { return }
-        deny()
+        _ = failed(failure, epoch: epoch, sameLoad: true)
     }
 
     /// Empties the list, ends the access epoch and removes the copy on disk.
