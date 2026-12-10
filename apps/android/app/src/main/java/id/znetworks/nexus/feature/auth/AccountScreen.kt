@@ -209,7 +209,7 @@ internal enum class SettingsTab(val label: Int, val icon: androidx.compose.ui.gr
 }
 
 @Composable
-fun AccountScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {}, onLogout: () -> Unit = {}, onDeleteAccount: () -> Unit = {}, vm: AccountViewModel = viewModel()) {
+fun AccountScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {}, onLogout: () -> Unit = {}, onDeleteAccount: () -> Unit = {}, onOpenInvitations: (() -> Unit)? = null, vm: AccountViewModel = viewModel()) {
     val s by vm.state.collectAsStateWithLifecycle()
     val c = Nx.colors
     val context = LocalContext.current
@@ -221,6 +221,7 @@ fun AccountScreen(onBack: () -> Unit, onOpenProfile: (String) -> Unit = {}, onLo
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             UpdateRow()
+            if (onOpenInvitations != null) id.znetworks.nexus.feature.invitations.InvitationsEntry(onOpenInvitations)
             when (tab) {
                 SettingsTab.PROFILE -> {
                     id.znetworks.nexus.feature.presence.SetStatusEntry()

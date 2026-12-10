@@ -201,6 +201,7 @@ import id.znetworks.nexus.feature.attendance.AttendanceScreen
 import id.znetworks.nexus.feature.attendance.trail.TrailConsentHost
 import id.znetworks.nexus.feature.inbox.AnnouncementDialog
 import id.znetworks.nexus.feature.inbox.InboxScreen
+import id.znetworks.nexus.feature.invitations.InvitationsScreen
 import id.znetworks.nexus.ui.components.EmptyState
 import id.znetworks.nexus.ui.components.describe
 import id.znetworks.nexus.ui.theme.AppTheme
@@ -259,6 +260,11 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
     val pending by container.router.pending.collectAsStateWithLifecycle()
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+    var invitationNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun openInvitations(id: String? = null) {
+        nav.navigate("invitations?id=${enc(id.orEmpty())}") { launchSingleTop = true }
+    }
 
     fun goTab(t: Tab) = nav.navigate(t.route) {
         popUpTo(nav.graph.findStartDestination().id) { saveState = true }
@@ -292,6 +298,7 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
         when (val t = pending) {
             // Claimed by the attendance screen itself (focus survives a cold start and a sign-in).
             is Target.Attendance -> nav.navigate("attendance") { launchSingleTop = true }
+            is Target.Invitations -> { openInvitations(t.invitationId); container.router.consumed(t) }
             Target.Inbox -> { openInbox(); container.router.consumed(t) }
             Target.Settings -> { goTab(Tab.MORE); container.router.consumed(t) }
             is Target.Tab -> { Tab.entries.firstOrNull { it.route == t.route }?.let(::goTab); container.router.consumed(t) }
@@ -434,6 +441,14 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
     }
     val notices = remember { androidx.compose.material3.SnackbarHostState() }
     LaunchedEffect(Unit) { id.znetworks.nexus.ui.components.UiNotice.messages.collect { notices.showSnackbar(it) } }
+    invitationNotice?.let { message ->
+        AlertDialog(
+            onDismissRequest = { invitationNotice = null },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { invitationNotice = null }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+
     Scaffold(
         snackbarHost = { androidx.compose.material3.SnackbarHost(notices) },
         containerColor = Nx.colors.background,
@@ -465,6 +480,7 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
                     onOpenSettings = { goTab(Tab.MORE) },
                     // Quick actions built in the app open here; the rest on the web until built.
                     onOpenGideon = { nav.navigate("gideon") },
+                    onOpenInvitations = { openInvitations() },
                     onOpenWeb = { when (it) { "/messages" -> goTab(Tab.CHAT); "/vault" -> nav.navigate("vault?folder=&trash="); "/tickets" -> nav.navigate("tickets"); "/threads" -> nav.navigate("threads"); "/leaderboard" -> nav.navigate("leaderboard"); "/room-booking" -> nav.navigate("rooms"); "/master-calendar", "/calendar" -> nav.navigate("calendar"); else -> openWeb(context, it) } },
                 )
             }
@@ -472,8 +488,28 @@ fun SignedInShell(session: Session, gateState: VersionGate.State, onSignOut: () 
                 val logout = rememberLogout(onSignOut) { nav.navigate("attendance") { launchSingleTop = true } }
                 // deleteAccount() already runs the full logout; the root then shows the login screen.
                 var deleting by rememberSaveable { mutableStateOf(false) }
-                AccountScreen(onBack = { nav.popBackStack() }, onOpenProfile = { nav.navigate("profile/$it") }, onLogout = logout, onDeleteAccount = { deleting = true })
+                AccountScreen(onBack = { nav.popBackStack() }, onOpenProfile = { nav.navigate("profile/$it") }, onLogout = logout, onDeleteAccount = { deleting = true }, onOpenInvitations = { openInvitations() })
                 if (deleting) DeleteAccountDialog(onDone = { deleting = false }, onCancel = { deleting = false })
+            }
+            composable("invitations?id={id}", arguments = listOf(androidx.navigation.navArgument("id") { defaultValue = "" })) { entry ->
+                InvitationsScreen(entry.arguments?.getString("id")?.takeIf { it.isNotBlank() }, onBack = { nav.popBackStack() }) { result ->
+                    // Reload destinations and access checks after membership changes.
+                    container.viewer.reset()
+                    if (result.deletedWorkspace != null) {
+                        container.responseCache.clearAll()
+                        container.calendar.clear()
+                    }
+                    container.refreshCalendarWidgets(force = true)
+                    container.badges.refresh()
+                    val joined = context.getString(R.string.wi_joined, result.workspaceName)
+                    invitationNotice = result.deletedWorkspace?.let {
+                        "$joined\n${context.getString(R.string.wi_deleted, it.name)}"
+                    } ?: joined
+                    Tab.entries.forEach { nav.clearBackStack(it.route) }
+                    nav.navigate(Tab.HOME.route) {
+                        popUpTo(nav.graph.findStartDestination().id) { inclusive = true }
+                    }
+                }
             }
             composable("forms") { FormsScreen(onBack = { nav.popBackStack() }, onOpenForm = { nav.navigate("form/${android.net.Uri.encode(it)}") }) }
             composable("threads?post={post}", arguments = listOf(androidx.navigation.navArgument("post") { nullable = true; defaultValue = null })) { e ->

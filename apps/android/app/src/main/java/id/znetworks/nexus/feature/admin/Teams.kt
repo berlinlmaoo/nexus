@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.znetworks.nexus.NexusApplication
 import id.znetworks.nexus.R
+import id.znetworks.nexus.feature.invitations.InvitationPerson
 import id.znetworks.nexus.core.net.ApiClient
 import id.znetworks.nexus.core.net.ApiClient.Companion.toJsonBody
 import id.znetworks.nexus.core.net.ApiError
@@ -131,15 +132,43 @@ object TeamLogic {
     fun losing(ms: UserMemberships?, teamName: String) = ms?.projects.orEmpty().filter { it.viaTeam == teamName }.map { it.name }
 }
 
+@Serializable
+data class TeamAddResult(
+    val added: Int = 0,
+    val members: List<InvitationPerson> = emptyList(),
+    val invited: List<InvitationPerson> = emptyList(),
+) {
+    fun message(res: android.content.res.Resources): String? {
+        val addedMessage = if (added > 0) res.getQuantityString(R.plurals.tm_added_count, added, added) else null
+        val invitedMessage = invited.takeIf { it.isNotEmpty() }?.let { people ->
+            res.getString(R.string.tm_invited_pending, people.joinToString(", ") { it.displayName })
+        }
+        return listOfNotNull(addedMessage, invitedMessage).joinToString("\n").ifEmpty { null }
+    }
+}
+
+internal fun ApiError.teamMessage(res: android.content.res.Resources): String =
+    if (this is ApiError.Http && status == 403 && code == "NOT_WORKSPACE_MEMBER")
+        serverMessage ?: res.getString(R.string.tm_invite_forbidden)
+    else (this as? ApiError.Http)?.serverMessage ?: describe(res)
+
 class TeamsApi(private val api: ApiClient) {
-    private suspend fun action(body: JsonObject) = api.send(Request.Builder().url(api.url("/api/teams")).post(body.toString().toJsonBody()).build(), JsonObject.serializer())
+    private suspend fun action(body: JsonObject) =
+        api.postJson("/api/teams", body, JsonObject.serializer(), JsonObject.serializer())
     private suspend fun act(name: String, vararg f: Pair<String, Any?>) = action(buildJsonObject {
         put("action", name)
         f.forEach { (k, v) -> when (v) { null -> put(k, JsonNull); is Boolean -> put(k, v); else -> put(k, v.toString()) } }
     })
     suspend fun teams() = api.get("/api/teams", ListSerializer(Team.serializer()))
     suspend fun create(name: String) = api.send(Request.Builder().url(api.url("/api/teams")).post(buildJsonObject { put("name", name.trim()) }.toString().toJsonBody()).build(), Team.serializer())
-    suspend fun addMember(team: String, user: String) = act("add-member", "teamId" to team, "userId" to user)
+    suspend fun addMember(team: String, user: String): TeamAddResult {
+        val body = buildJsonObject {
+            put("action", "add-member")
+            put("teamId", team)
+            put("userId", user)
+        }
+        return api.postJson("/api/teams", body, JsonObject.serializer(), TeamAddResult.serializer())
+    }
     suspend fun removeMember(team: String, user: String) = act("remove-member", "teamId" to team, "userId" to user)
     suspend fun linkProject(team: String, project: String) = act("link-project", "teamId" to team, "projectId" to project)
     suspend fun unlinkProject(team: String, project: String) = act("unlink-project", "teamId" to team, "projectId" to project)
@@ -216,6 +245,7 @@ fun TeamDetailScreen(teamId: String, onBack: () -> Unit, onOpenProfile: (String)
     var divisions by remember { mutableStateOf<List<Division>>(emptyList()) }
     var busy by remember { mutableStateOf(setOf<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) } // add | link | rename | delete | divisions | division
     var menu by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
@@ -241,9 +271,18 @@ fun TeamDetailScreen(teamId: String, onBack: () -> Unit, onOpenProfile: (String)
     fun act(key: String, after: () -> Unit = {}, work: suspend () -> Unit) {
         if (key in busy) return
         scope.launch {
-            busy = busy + key; error = null
-            try { work(); after(); tick++ } catch (e: ApiError) { error = (e as? ApiError.Http)?.serverMessage ?: e.describe(res) }
-            busy = busy - key
+            busy = busy + key
+            error = null
+            notice = null
+            try {
+                work()
+                after()
+                tick++
+            } catch (e: ApiError) {
+                error = e.teamMessage(res)
+            } finally {
+                busy = busy - key
+            }
         }
     }
 
@@ -279,6 +318,7 @@ fun TeamDetailScreen(teamId: String, onBack: () -> Unit, onOpenProfile: (String)
                 }
             }
             error?.let { Text(it, fontSize = 12.sp, color = c.danger) }
+            notice?.let { Text(it, fontSize = 12.sp, color = c.foreground) }
 
             if (canManage) Section(stringResource(R.string.tm_division)) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.card).clickable(enabled = "div" !in busy) { dialog = "division" }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -359,7 +399,7 @@ fun TeamDetailScreen(teamId: String, onBack: () -> Unit, onOpenProfile: (String)
 
         when (dialog) {
             "add" -> PickDialog(stringResource(R.string.tm_add_member), TeamLogic.addable(t, roster).map { PickRow(it.userId, it.displayName, it.email) },
-                stringResource(R.string.tm_everyone_in), { dialog = null }) { id -> act("add-$id") { api.addMember(t.id, id) } }
+                stringResource(R.string.tm_everyone_in), { dialog = null }) { id -> act("add-$id") { notice = api.addMember(t.id, id).message(res) } }
             "link" -> PickDialog(stringResource(R.string.tm_link_project), TeamLogic.linkable(t, projects).map { PickRow(it.id, it.name, it.status) },
                 stringResource(R.string.tm_all_linked), { dialog = null }) { id -> act("link-$id") { api.linkProject(t.id, id) } }
             "division" -> PickDialog(stringResource(R.string.tm_division), listOf(PickRow("", res.getString(R.string.tm_no_division), null)) + divisions.map { PickRow(it.id, it.name, null) },
@@ -457,9 +497,10 @@ private fun Empty(text: String) = Text(text, fontSize = 12.sp, color = Nx.colors
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MembershipEditor(userId: String, userName: String, ms: UserMemberships?, canEdit: Boolean, onOpenTeam: (String) -> Unit, run: (suspend () -> Unit) -> Unit) {
+fun MembershipEditor(userId: String, userName: String, ms: UserMemberships?, canEdit: Boolean, onOpenTeam: (String) -> Unit, onNotice: (String) -> Unit, run: (suspend () -> Unit) -> Unit) {
     val api = teamsApi()
     val projectsApi = projectsApi()
+    val res = LocalContext.current.resources
     val c = Nx.colors
     var allTeams by remember { mutableStateOf<List<Team>>(emptyList()) }
     var allProjects by remember { mutableStateOf<List<Project>>(emptyList()) }
@@ -512,7 +553,9 @@ fun MembershipEditor(userId: String, userName: String, ms: UserMemberships?, can
         "project" -> PickDialog(stringResource(R.string.tm_add_to_project, userName), allProjects.filter { p -> projects.none { it.id == p.id } }.map { PickRow(it.id, it.name, it.status) },
             stringResource(R.string.tm_all_linked), { dialog = null }) { id -> run { api.addProjectMember(id, userId) } }
         "team" -> PickDialog(stringResource(R.string.tm_add_to_team, userName), allTeams.filter { t -> t.canManage == true && teams.none { it.id == t.id } }.map { PickRow(it.id, it.name, null) },
-            "", { dialog = null }, onCreate = { name -> run { val nt = api.create(name); api.addMember(nt.id, userId) } }) { id -> run { api.addMember(id, userId) } }
+            "", { dialog = null }, onCreate = { name ->
+                run { api.addMember(api.create(name).id, userId).message(res)?.let(onNotice) }
+            }) { id -> run { api.addMember(id, userId).message(res)?.let(onNotice) } }
     }
     leaving?.let { t ->
         val lose = TeamLogic.losing(ms, t.name)

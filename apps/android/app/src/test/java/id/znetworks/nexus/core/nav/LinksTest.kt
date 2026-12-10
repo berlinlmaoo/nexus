@@ -4,6 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LinksTest {
+    @Test fun workspaceInvitationRoutesFromLinksAndPushData() {
+        val invitation = Target.Invitations("CaseSensitive")
+        assertEquals(invitation, Links.parse("/invitations?id=CaseSensitive"))
+        assertEquals(invitation, Links.parse("https://nexus.znetworks.id/invitations?id=CaseSensitive"))
+        assertEquals(invitation, Links.parse("nexus://invitations?id=CaseSensitive"))
+        assertEquals(invitation, Links.forNotification("workspace_invite", "/invitations?id=CaseSensitive", null, null))
+        assertEquals(invitation, Links.forNotification(null, null, null, null, invitationId = "CaseSensitive"))
+        assertEquals(Target.Invitations(), Links.forNotification("workspace_invite", null, null, null))
+    }
+
     @Test fun attendanceAndBookingLinksRetainTheirSpecificRecords() {
         assertEquals(Target.Attendance(date = "2026-09-20"), Links.parse("/attendance?absent=2026-09-20"))
         assertEquals(Target.Attendance(date = "2026-10-18"), Links.parse("nexus://attendance?date=2026-10-18"))

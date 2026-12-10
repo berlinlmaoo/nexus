@@ -144,10 +144,10 @@ class MainActivity : AppCompatActivity() {
                 id.znetworks.nexus.core.nav.Target.NewMeeting()
             }
             data != null -> Links.parse(data.toString())
-            intent.hasExtra(EXTRA_TYPE) || intent.hasExtra(EXTRA_LINK) || intent.hasExtra(EXTRA_MEETING_ID) -> Links.forNotification(
+            intent.hasExtra(EXTRA_TYPE) || intent.hasExtra(EXTRA_LINK) || intent.hasExtra(EXTRA_MEETING_ID) || intent.hasExtra(EXTRA_INVITATION_ID) -> Links.forNotification(
                 intent.getStringExtra(EXTRA_TYPE), intent.getStringExtra(EXTRA_LINK),
                 intent.getStringExtra(EXTRA_TASK_ID), intent.getStringExtra(EXTRA_PROJECT_ID),
-                intent.getStringExtra(EXTRA_MEETING_ID),
+                intent.getStringExtra(EXTRA_MEETING_ID), intent.getStringExtra(EXTRA_INVITATION_ID),
             )
             else -> null
         }
@@ -163,6 +163,7 @@ class MainActivity : AppCompatActivity() {
         intent.removeExtra(EXTRA_TYPE)
         intent.removeExtra(EXTRA_LINK)
         intent.removeExtra(EXTRA_MEETING_ID)
+        intent.removeExtra(EXTRA_INVITATION_ID)
         if (intent.action == Intent.ACTION_SEND) intent.action = null
     }
 
@@ -172,6 +173,7 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_TASK_ID = "taskId"
         const val EXTRA_PROJECT_ID = "projectId"
         const val EXTRA_MEETING_ID = "meetingId"
+        const val EXTRA_INVITATION_ID = "invitationId"
         const val EXTRA_NOTIFICATION_ID = "notificationId"
     }
 }

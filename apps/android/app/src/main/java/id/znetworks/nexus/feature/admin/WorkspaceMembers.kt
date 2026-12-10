@@ -45,23 +45,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.znetworks.nexus.R
 import id.znetworks.nexus.core.net.ApiError
+import id.znetworks.nexus.feature.invitations.inviteMessage
 import id.znetworks.nexus.ui.components.Avatar
 import id.znetworks.nexus.ui.components.describe
 import id.znetworks.nexus.ui.theme.DisplayFont
 import id.znetworks.nexus.ui.theme.Nx
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-
-object InviteResult {
-    /** Only an explicit `emailSent:false` is a failure: older servers said nothing and did send. */
-    fun emailFailed(r: JsonObject) = (r["emailSent"] as? JsonPrimitive)?.booleanOrNull == false
-    fun email(r: JsonObject, typed: String) = runCatching { r["member"]?.jsonObject?.get("email")?.jsonPrimitive?.contentOrNull }.getOrNull() ?: typed.trim()
-}
 
 /** Tuning Room › Members (iOS WorkspaceMembersCard): invite, change role, remove; BoD and above. */
 @Composable
@@ -103,8 +93,7 @@ fun WorkspaceMembersCard(onOpenProfile: (String) -> Unit) {
                     busy = true; err = null; notice = null
                     try {
                         val out = api.invite(typed, role, ws)
-                        val who = InviteResult.email(out, typed)
-                        notice = if (InviteResult.emailFailed(out)) res.getString(R.string.wm_added_no_email, who) to true else res.getString(R.string.wm_invited, who) to false
+                        notice = out.inviteMessage(res, typed) to out.emailFailed
                         email = ""; tick++
                     } catch (e: ApiError) { err = (e as? ApiError.Http)?.serverMessage ?: e.describe(res) }
                     busy = false
@@ -114,6 +103,7 @@ fun WorkspaceMembersCard(onOpenProfile: (String) -> Unit) {
             }
             notice?.let { (t, failed) -> Text(t, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (failed) c.danger else c.success) }
         }
+        if (roles.isNotEmpty()) PendingInvitationsSection(ws, roles, tick)
         r.members.sortedBy { it.displayName.lowercase() }.forEachIndexed { i, m ->
             if (i > 0) HorizontalDivider(color = c.border)
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

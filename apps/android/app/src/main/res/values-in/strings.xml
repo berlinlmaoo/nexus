@@ -3292,4 +3292,42 @@
     <string name="gm_failed">Tidak bisa menyimpan. Coba lagi.</string>
     <string name="gm_edit_memory">Ubah memori</string>
     <string name="round3_closed_choice">Ditutup</string>
+    <string name="wm_pending_sent">Undangan dikirim ke %1$s. Mereka akan bergabung setelah menerima undangan.</string>
+    <string name="wm_pending_no_email">Undangan untuk %1$s tersimpan, tetapi email gagal dikirim. Minta mereka membuka NEXUS.</string>
+    <string name="tm_invited_pending">Undangan workspace dikirim ke %1$s. Tambahkan mereka ke tim setelah menerima undangan.</string>
+    <string name="tm_invite_forbidden">Hanya One Above All atau BoD yang dapat mengundang orang dari luar workspace.</string>
+    <string name="wi_title">Undangan workspace</string>
+    <string name="wi_empty">Tidak ada undangan tertunda.</string>
+    <string name="wi_unavailable">Undangan ini sudah tidak tersedia.</string>
+    <string name="wi_inviter">Diundang oleh %1$s</string>
+    <string name="wi_role">Peran: %1$s</string>
+    <string name="wi_expires">Berlaku sampai %1$s</string>
+    <string name="wi_expired">Kedaluwarsa pada %1$s</string>
+    <string name="wi_accept">Terima</string>
+    <string name="wi_decline">Tolak</string>
+    <string name="wi_accept_question">Bergabung dengan %1$s?</string>
+    <string name="wi_decline_question">Tolak undangan ke %1$s?</string>
+    <string name="wi_delete_choice">Hapus juga workspace kosong saya, %1$s</string>
+    <string name="wi_joined">Anda sudah bergabung dengan %1$s.</string>
+    <string name="wi_deleted">%1$s telah dihapus.</string>
+    <string name="wi_declined">Anda menolak undangan ke %1$s.</string>
+    <string name="wi_pending_title">Undangan tertunda</string>
+    <string name="wi_cancel">Batalkan undangan</string>
+    <string name="wi_cancel_question">Batalkan undangan untuk %1$s?</string>
+    <string name="wi_cancelled">Undangan dibatalkan.</string>
+    <string name="wi_reinvite">Undang ulang</string>
+    <plurals name="wi_entry">
+        <item quantity="one">%d undangan workspace</item>
+        <item quantity="other">%d undangan workspace</item>
+    </plurals>
+    <plurals name="tm_added_count">
+        <item quantity="one">%d orang ditambahkan ke tim.</item>
+        <item quantity="other">%d orang ditambahkan ke tim.</item>
+    </plurals>
+    <string name="wi_changed">Undangan ini berubah. Tinjau detail terbaru dan pilih kembali.</string>
+    <string name="wi_already_answered">Undangan ini sudah dijawab atau dibatalkan.</string>
+    <string name="wi_version_required">Muat ulang daftar undangan sebelum mencoba lagi.</string>
+    <string name="wi_no_longer_valid">Undangan ini sudah kedaluwarsa. Minta undangan baru.</string>
+    <string name="wi_accept_and_delete">Terima dan hapus</string>
+    <string name="wi_delete_refused">Workspace ini tidak dapat dihapus. Anda masih bisa menerima undangan ini.</string>
 </resources>

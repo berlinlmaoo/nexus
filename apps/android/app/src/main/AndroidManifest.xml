@@ -69,6 +69,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="nexus.znetworks.id" android:pathPrefix="/f/" />
                 <data android:scheme="https" android:host="nexus.znetworks.id" android:pathPrefix="/v/" />
+                <data android:scheme="https" android:host="nexus.znetworks.id" android:path="/invitations" />
             </intent-filter>
         </activity>
         <service android:name=".feature.meetings.MeetingRecordingService" android:exported="false" android:foregroundServiceType="microphone" />

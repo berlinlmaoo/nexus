@@ -226,6 +226,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenWeb: (String) -> Unit,
     onOpenGideon: () -> Unit = {},
+    onOpenInvitations: (() -> Unit)? = null,
     vm: HomeViewModel = viewModel(),
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
@@ -250,6 +251,7 @@ fun HomeScreen(
     PullToRefreshBox(isRefreshing = false, onRefresh = { vm.load() }, modifier = Modifier.fillMaxSize().background(c.background)) {
         Column(Modifier.fillMaxSize().scrollEdges(homeScroll, c.background, vertical = true).verticalScroll(homeScroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Greeting(session?.userName)
+            if (onOpenInvitations != null) id.znetworks.nexus.feature.invitations.InvitationsEntry(onOpenInvitations)
             AttendanceCard(s, onOpenAttendance)
             id.znetworks.nexus.feature.presence.SetStatusEntry(home = true)
             LevelCard(s.game) { levelOpen = true }
