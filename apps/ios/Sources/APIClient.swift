@@ -3577,19 +3577,17 @@ extension APIClient {
     }
 }
 
-/// GET /api/notifications/preferences — only the key the app sets (automation, DEV server 12 Oct 2026).
-struct NotificationPrefsLite: Decodable, Sendable { let automation: Bool? }
-
+// Settings → Notifications: GET and PATCH /api/notifications/preferences (NotificationPreferences.swift).
 extension APIClient {
-    func notificationPrefs() async throws -> NotificationPrefsLite {
-        try await run(makeRequest("/api/notifications/preferences"), decode: NotificationPrefsLite.self)
+    func notificationPrefs() async throws -> NotificationPrefs {
+        try await run(makeRequest("/api/notifications/preferences"), decode: NotificationPrefs.self)
     }
-    /// PATCH writes only the keys sent, so the web's other notification settings stay as they are.
-    func setAutomationNotifications(_ on: Bool) async throws {
+    /// PATCH writes only the key sent, so the web's other notification settings stay as they are.
+    func setNotificationPref(_ key: NotificationPrefKey, _ on: Bool) async throws -> NotificationPrefs {
         var req = makeRequest("/api/notifications/preferences", method: "PATCH")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["automation": on])
-        _ = try await run(req, decode: NotificationPrefsLite.self)
+        req.httpBody = try JSONSerialization.data(withJSONObject: NotificationPrefs.patchBody(key, on))
+        return try await run(req, decode: NotificationPrefs.self)
     }
 }
 

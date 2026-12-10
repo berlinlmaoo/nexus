@@ -129,59 +129,78 @@ struct LoginServerSwitch: ViewModifier {
     }
 }
 
-/// Tuning Room → Notifications (DEV server, 12 Oct 2026): "Automation notifications". Off = what an
-/// automation's "Send notification" says lands in the Inbox only, without a push. Default on. Drawn only
-/// with explicit loading, failure and unsupported-server states.
-struct AutomationNotificationsCard: View {
-    @State private var on: Bool?
-    @State private var saving = false
-    @State private var failed = false
+/// Settings → Notifications, the web's NotificationsSection: "Email notifications" (emailEnabled) and
+/// "Automation notifications" (automation; off = an automation's "Send notification" lands in the Inbox
+/// only, without a push). Each switch shows only what the server said: explicit loading and failure
+/// states, and a row the server does not send is left out. A tap shows the new value at once; a failed
+/// save puts the old value back and says why under that row.
+struct NotificationPreferencesCard: View {
+    @Environment(AuthStore.self) private var auth
+    @State private var state: NotificationToggleState?
     @State private var loading = true
-    @State private var loadFailed = false
+    @State private var loadError: Error?
+    @State private var saveError: String?
     @State private var injectedFailure = false
 
     var body: some View {
-        Group {
-            if let value = on {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(T("Notifications")).font(NXFont.text(15, .bold)).foregroundStyle(NX.foreground)
-                    Toggle(isOn: Binding(get: { value }, set: { v in Task { await save(v) } })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label(T("Automation notifications"), systemImage: "bolt.fill")
-                                .font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground)
-                            Text(T("Pushes from project automations. Off: they still land in your Inbox."))
-                                .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .tint(NX.violet)
-                    .disabled(saving)
-                    if failed {
-                        Text(T("Couldn't change it.")).font(NXFont.text(12)).foregroundStyle(NX.danger)
-                    }
-                }
-                .nexusCard()
+        VStack(alignment: .leading, spacing: 12) {
+            Text(T("Notifications")).font(NXFont.text(15, .bold)).foregroundStyle(NX.foreground)
+                .accessibilityAddTraits(.isHeader)
+            if let state, !state.prefs.shownKeys.isEmpty {
+                ForEach(state.prefs.shownKeys, id: \.self) { key in row(key, state) }
+            } else if loading {
+                HStack(spacing: 8) { ProgressView(); Text(T("Loading…")) }
+                    .font(NXFont.text(13)).foregroundStyle(NX.mutedFg)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("notifications.loading")
+            } else if let loadError {
+                LoadErrorView(error: loadError, what: T("the notification settings"),
+                              retry: { Task { await load() } }, compact: true)
+                    .accessibilityIdentifier("notifications.retry")
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(T("Notifications")).font(NXFont.text(15, .bold))
-                    if loading {
-                        HStack { ProgressView(); Text(T("Loading…")) }
-                            .accessibilityIdentifier("notifications.loading")
-                    } else if loadFailed {
-                        Text(T("Couldn't load notification preferences.")).foregroundStyle(NX.danger)
-                        Button(T("Retry")) { Task { await load() } }
-                            .buttonStyle(.nxBordered).accessibilityIdentifier("notifications.retry")
-                    } else {
-                        Text(T("Automation notification preferences aren't available on this server."))
-                            .foregroundStyle(NX.mutedFg)
-                    }
-                }.font(NXFont.text(13)).frame(maxWidth: .infinity, alignment: .leading).nexusCard()
+                Text(T("Notification preferences aren't available on this server."))
+                    .font(NXFont.text(13)).foregroundStyle(NX.mutedFg)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nexusCard()
         .task { await load() }
     }
 
+    @ViewBuilder private func row(_ key: NotificationPrefKey, _ state: NotificationToggleState) -> some View {
+        let copy = Self.copy(key)
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: Binding(get: { state.prefs[key] ?? false }, set: { v in Task { await save(key, v) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(copy.title, systemImage: copy.icon)
+                        .font(NXFont.text(14, .semibold)).foregroundStyle(NX.foreground)
+                    Text(copy.detail)
+                        .font(NXFont.text(12)).foregroundStyle(NX.mutedFg).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(NX.violet)
+            .frame(minHeight: 44)
+            .disabled(state.saving != nil)
+            .accessibilityIdentifier("notifications.\(key.rawValue)")
+            if state.failed == key, let saveError {
+                Text(saveError).font(NXFont.text(12)).foregroundStyle(NX.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("notifications.\(key.rawValue).error")
+            }
+        }
+    }
+
+    private static func copy(_ key: NotificationPrefKey) -> (title: String, detail: String, icon: String) {
+        switch key {
+        case .emailEnabled:
+            return (T("Email notifications"), T("Mentions, assignments and updates by email"), "envelope.fill")
+        case .automation:
+            return (T("Automation notifications"), T("Pushes from project automations. Off: they still land in your Inbox."), "bolt.fill")
+        }
+    }
+
     @MainActor private func load() async {
-        loading = true; loadFailed = false
+        loading = true; loadError = nil
         defer { loading = false }
         do {
             // A deterministic Debug tour scenario; the retry always uses the real API.
@@ -189,15 +208,26 @@ struct AutomationNotificationsCard: View {
                 injectedFailure = true
                 throw URLError(.notConnectedToInternet)
             }
-            on = try await APIClient.shared.notificationPrefs().automation
-        } catch { loadFailed = true }
+            state = NotificationToggleState(try await APIClient.shared.notificationPrefs())
+        } catch APIError.unauthorized {
+            // This session was signed out elsewhere: end it here too, as the other settings cards do.
+            auth.logout()
+        } catch {
+            loadError = error
+        }
     }
 
-    private func save(_ v: Bool) async {
-        let before = on
-        on = v; saving = true; failed = false
-        do { try await APIClient.shared.setAutomationNotifications(v) }
-        catch { on = before; failed = true }
-        saving = false
+    @MainActor private func save(_ key: NotificationPrefKey, _ on: Bool) async {
+        guard state?.begin(key, on) == true else { return }
+        do {
+            let stored = try await APIClient.shared.setNotificationPref(key, on)
+            state?.succeed(stored)
+        } catch APIError.unauthorized {
+            state?.fail()
+            auth.logout()
+        } catch {
+            saveError = "\(T("Couldn't save that setting")). \(FailureText.text(error))"
+            state?.fail()
+        }
     }
 }
