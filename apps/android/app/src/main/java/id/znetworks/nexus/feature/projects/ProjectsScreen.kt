@@ -383,7 +383,9 @@ fun ProjectsScreen(onOpenProject: (String) -> Unit, onOpenTask: (String) -> Unit
         if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) t.undo?.invoke()
     }
     // The summary card's filter and order (iOS ProjectsSummaryCard / web visibleProjects); the folders show what passes.
-    var statusFilter by rememberSaveable { mutableStateOf("all") }
+    var savedStatusFilter by rememberSaveable { mutableStateOf(ProjectsLogic.ALL_STATUSES) }
+    val statusFilter = savedStatusFilter.takeIf { it in ProjectsLogic.STATUSES } ?: ProjectsLogic.ALL_STATUSES
+    val statusFiltered = statusFilter != ProjectsLogic.ALL_STATUSES
     var sortMode by rememberSaveable { mutableStateOf("energy") }
     val visible = ProjectsLogic.visible(s.projects, statusFilter, sortMode, s.tallies.orEmpty())
     val tree = FolderTree(s.folders, visible)
@@ -394,7 +396,7 @@ fun ProjectsScreen(onOpenProject: (String) -> Unit, onOpenTask: (String) -> Unit
         }
     }
     val actions = TreeActions(
-        tree, s, drag, pinnedIds.toSet(),
+        tree, s, statusFiltered, drag, pinnedIds.toSet(),
         openProject = onOpenProject, openFolderView = onOpenFolder, openSettings = onOpenSettings,
         newProjectIn = { createIn = it.id; creating = true }, newSubfolder = { subfolderOf = it },
         edit = { folderEdit = it }, delete = vm::deleteFolder,
@@ -465,14 +467,23 @@ fun ProjectsScreen(onOpenProject: (String) -> Unit, onOpenTask: (String) -> Unit
                     // (Pins live on Home and in the sidebar; the Projects page has no Pinned section.)
                     item(key = "summary") {
                         ProjectsSummaryCard(visible.size, s.projects.size, ProjectsLogic.summary(s.projects, s.tallies), statusFilter, sortMode,
-                            { statusFilter = it }, { sortMode = it })
+                            { savedStatusFilter = it }, { sortMode = it })
                     }
-                    val roots = tree.roots().filter { s.canManage || tree.hasProjects(it.id) }
-                    items(roots, key = { "f-" + it.id }) { f -> FolderNode(f, 0, "tree", actions) }
-                    val loose = tree.loose()
-                    if (s.folders.isNotEmpty() && (loose.isNotEmpty() || s.canManage)) item { Section(stringResource(R.string.folder_none)) }
-                    if (s.canManage && s.folders.isNotEmpty()) item { NoFolderStrip(actions) }
-                    items(loose, key = { "p-" + it.id }) { p -> ProjectRow(p, actions) }
+                    if (statusFiltered && visible.isEmpty()) {
+                        item {
+                            EmptyState(Icons.Filled.ViewKanban, stringResource(R.string.psum_no_match),
+                                stringResource(R.string.psum_no_match_sub), stringResource(R.string.psum_show_all),
+                                { savedStatusFilter = ProjectsLogic.ALL_STATUSES })
+                        }
+                    } else {
+                        val roots = tree.visibleFolders(null, s.canManage, statusFiltered)
+                        items(roots, key = { "f-" + it.id }) { f -> FolderNode(f, 0, "tree", actions) }
+                        if (tree.showNoFolder(s.canManage, statusFiltered)) {
+                            item { Section(stringResource(R.string.folder_none)) }
+                            if (s.canManage && s.folders.isNotEmpty()) item { NoFolderStrip(actions) }
+                        }
+                        items(tree.loose(), key = { "p-" + it.id }) { p -> ProjectRow(p, actions) }
+                    }
                 }
             }
         }

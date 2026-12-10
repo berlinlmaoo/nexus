@@ -104,6 +104,7 @@ class TreeDrag {
 class TreeActions(
     val tree: FolderTree,
     val s: ProjectsState,
+    val statusFiltered: Boolean,
     val drag: TreeDrag,
     val pinnedProjects: Set<String>,
     val openProject: (String) -> Unit,
@@ -180,8 +181,6 @@ internal fun DragGhost(drag: TreeDrag, origin: Offset) {
 internal fun FolderNode(f: ProjectFolder, depth: Int, scope: String, a: TreeActions) {
     val c = Nx.colors
     val s = a.s
-    // Staff don't see folders with no project anywhere under them (the web hides them too).
-    if (!s.canManage && !a.tree.hasProjects(f.id)) return
     val open = f.id !in s.collapsed
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -210,8 +209,11 @@ internal fun FolderNode(f: ProjectFolder, depth: Int, scope: String, a: TreeActi
                 controls = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // The count only while closed: open, what is inside shows itself.
-                        if (!open) Text("${a.tree.count(f.id)}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.mutedFg,
-                            modifier = Modifier.background(c.muted, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+                        if (!open) {
+                            val count = if (a.statusFiltered) a.tree.matchingProjectCount(f.id) else a.tree.count(f.id)
+                            Text(count.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.mutedFg,
+                                modifier = Modifier.background(c.muted, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+                        }
                         // Every task due across this folder's projects. Its own action, set apart from the row (owner, 10 Oct).
                         Spacer(Modifier.size(10.dp))
                         IconButton(onClick = { a.openFolderView(f.id) }, modifier = Modifier.size(48.dp)) {
@@ -241,7 +243,7 @@ internal fun FolderNode(f: ProjectFolder, depth: Int, scope: String, a: TreeActi
             }
         }
         if (open) {
-            a.tree.children(f.id).forEach { FolderNode(it, depth + 1, scope, a) }
+            a.tree.visibleFolders(f.id, s.canManage, a.statusFiltered).forEach { FolderNode(it, depth + 1, scope, a) }
             a.tree.projectsIn(f.id).forEach { ProjectRow(it, a) }
             if (s.canManage && a.tree.children(f.id).isEmpty() && a.tree.projectsIn(f.id).isEmpty())
                 Text(stringResource(R.string.tree_empty_drag), fontSize = 12.sp, color = c.mutedFg, modifier = Modifier.padding(start = 8.dp))

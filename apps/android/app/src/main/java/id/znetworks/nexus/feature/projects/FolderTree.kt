@@ -17,6 +17,14 @@ class FolderTree(val folders: List<ProjectFolder>, val projects: List<Project> =
     /** Projects with no folder, or whose folder isn't in the list. */
     fun loose() = projects.filter { p -> p.folderId == null || !byId.containsKey(p.folderId) }
 
+    fun visibleFolders(parent: String?, canManage: Boolean, statusFiltered: Boolean): List<ProjectFolder> {
+        val siblings = if (parent == null) roots() else children(parent)
+        return if (canManage && !statusFiltered) siblings else siblings.filter { hasProjects(it.id) }
+    }
+
+    fun showNoFolder(canManage: Boolean, statusFiltered: Boolean): Boolean =
+        if (statusFiltered) loose().isNotEmpty() else folders.isNotEmpty() && (canManage || loose().isNotEmpty())
+
     /** 1 for a top-level folder. Stops on a cycle in bad data instead of looping. */
     fun depth(id: String): Int {
         var d = 0; var cur: String? = id; val seen = HashSet<String>()
@@ -76,6 +84,8 @@ class FolderTree(val folders: List<ProjectFolder>, val projects: List<Project> =
 
     /** What a closed folder's count says: its own projects and subfolders. */
     fun count(id: String) = projectsIn(id).size + children(id).size
+
+    fun matchingProjectCount(id: String) = projects.count { project -> project.folderId?.let { isWithin(it, id) } == true }
 
     private fun sorted(l: List<ProjectFolder>) = l.sortedWith(compareBy({ it.position ?: Int.MAX_VALUE }, { it.name.lowercase() }))
 

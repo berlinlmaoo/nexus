@@ -303,6 +303,9 @@
     <string name="psum_on_hold">Ditunda</string>
     <string name="psum_completed">Selesai</string>
     <string name="psum_archived">Diarsipkan</string>
+    <string name="psum_no_match">Tidak ada proyek yang cocok</string>
+    <string name="psum_no_match_sub">Tidak ada proyek Anda dengan status ini.</string>
+    <string name="psum_show_all">Tampilkan semua proyek</string>
     <string name="psum_sort_progress">Urutkan menurut progres</string>
     <string name="psum_sort_tasks">Urutkan menurut jumlah task</string>
     <string name="psum_sort_name">Urutkan menurut nama</string>
