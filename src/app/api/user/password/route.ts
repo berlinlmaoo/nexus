@@ -56,13 +56,14 @@ export async function POST(req: NextRequest) {
 
     const res = NextResponse.json({ success: true, message: 'Password updated successfully' })
     if (fromWeb) {
+      let keep: string | null = null
       try {
-        const keep = await reissueSessionCookie(res, updated, updated.sessionVersion, req.headers)
-        await markSessionsEnded(updated.id, bumpedAt, keep)
+        keep = await reissueSessionCookie(res, updated, updated.sessionVersion, req.headers)
       } catch (error) {
-        // The password IS changed; at worst this browser signs in again with it.
+        // The password IS changed; at worst this browser signs in again with it (no new cookie was set).
         console.error('password change: session re-issue failed', error)
       }
+      await markSessionsEnded(updated.id, bumpedAt, keep)
     }
     return res
   } catch (error) {

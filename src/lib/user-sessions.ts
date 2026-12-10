@@ -100,14 +100,29 @@ export function issuedAtOf(token: TokenLike | null | undefined): number | null {
 }
 
 /**
- * Record a session at sign-in. Never throws: a sign-in must not fail over the ledger.
+ * Thrown by recordUserSession when the session must not be issued: its row could not be written and
+ * checked against the cutoff, or "sign out other sessions" landed before it was written. The caller hands
+ * out no token or cookie (lib/session-issue.ts sessionNotIssuedResponse).
+ */
+export class SessionNotIssuedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "SessionNotIssuedError"
+  }
+}
+
+/**
+ * Record a session at sign-in, before its token is handed out. Throws SessionNotIssuedError when the
+ * session is not good to issue; the sign-in then fails and no token goes out.
  *
  * "Sign out other sessions" may land between the moment this session's `sit` was chosen and this write
  * (the login route still had work to do): its row list was read before this row existed, so this row
  * would escape it, and every check trusts an active row. So the cutoff is read again after the insert,
- * and a session issued before it is signed out here like the others. revokeOtherSessions stamps the
- * cutoff before it lists the rows, so one of the two always sees the other: either its list found this
- * row, or this read finds its cutoff.
+ * and a session issued before it is not issued. revokeOtherSessions stamps the cutoff before it lists the
+ * rows, so one of the two always sees the other: either its list found this row, or this read finds its
+ * cutoff. If the insert or that read fails, the row may be stored as active without having been checked:
+ * it is marked revoked (best effort) and the session is not issued either, so no token of an unchecked
+ * row is ever out.
  */
 export async function recordUserSession(input: {
   userId: string
@@ -119,6 +134,7 @@ export async function recordUserSession(input: {
 }): Promise<void> {
   const now = Date.now()
   const seq = invalidations
+  let cutoff: Date | null
   try {
     await prisma.userSession.createMany({
       data: [{
@@ -132,15 +148,28 @@ export async function recordUserSession(input: {
       skipDuplicates: true,
     })
     const user = await prisma.user.findUnique({ where: { id: input.userId }, select: { sessionsCutoffAt: true } })
-    if (user?.sessionsCutoffAt && input.sit * 1000 < user.sessionsCutoffAt.getTime()) {
-      await revokeSessionKeys(input.userId, [input.sid])
-      return
-    }
-    // A sign-out heard while this ran may postdate the read above: leave the answer to the next check.
-    if (seq === invalidations) remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now, userId: input.userId })
+    if (!user) throw new Error("user not found")
+    cutoff = user.sessionsCutoffAt
   } catch (e) {
     log.error("record session failed", { userId: input.userId, error: String(e) })
+    await abandonSession(input.userId, input.sid)
+    throw new SessionNotIssuedError("the session could not be recorded")
   }
+  if (cutoff && input.sit * 1000 < cutoff.getTime()) {
+    await abandonSession(input.userId, input.sid)
+    throw new SessionNotIssuedError("the session was signed out before it was recorded")
+  }
+  // A sign-out heard while this ran may postdate the read above: leave the answer to the next check.
+  if (seq === invalidations) remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now, userId: input.userId })
+}
+
+/** A session that is not being issued: refused in this process, and its row (if written) off the list. */
+async function abandonSession(userId: string, sid: string): Promise<void> {
+  const now = Date.now()
+  remember(sid, { revoked: true, checkedAt: now, touchedAt: now, userId })
+  await prisma.userSession
+    .updateMany({ where: { token: sid, userId }, data: { revoked: true } })
+    .catch((e) => log.error("abandon session failed", { userId, error: String(e) }))
 }
 
 /**
@@ -217,7 +246,15 @@ async function checkSession(
           // it stamps the cutoff first and then revokes the rows it finds (revokeOtherSessions), so either
           // it found this row, or the cutoff is visible now. Read it again and end this one if so.
           if (iatMs !== null) {
-            const fresh = await prisma.user.findUnique({ where: { id: userId }, select: { sessionsCutoffAt: true } })
+            let fresh: { sessionsCutoffAt: Date | null } | null
+            try {
+              fresh = await prisma.user.findUnique({ where: { id: userId }, select: { sessionsCutoffAt: true } })
+            } catch (e) {
+              // Not checked against the cutoff: take the row out again, so it is never trusted unchecked;
+              // the next check judges this token by its issue time again. This one answers "unknown".
+              await prisma.userSession.deleteMany({ where: { token: key, userId, revoked: false } }).catch(() => null)
+              throw e
+            }
             if (fresh?.sessionsCutoffAt && iatMs < fresh.sessionsCutoffAt.getTime()) {
               revoked = true
               await prisma.userSession.updateMany({ where: { token: key, userId }, data: { revoked: true } })

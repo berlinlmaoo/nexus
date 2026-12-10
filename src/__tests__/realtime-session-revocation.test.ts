@@ -29,6 +29,8 @@ const m = vi.hoisted(() => ({
   failRows: new Set<string>(),
   // The periodic re-check's batch read fails while set (the database blinking).
   failSweep: false,
+  // The next N reads of a user's sessionsCutoffAt alone (the re-read after a ledger insert) fail.
+  failCutoffReads: 0,
   // Session key → a gate its next ledger read waits on, holding what it read before waiting (a stale read).
   rowGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
   // A one-shot gate on the row list "sign out other sessions" reads (where revoked = false).
@@ -85,7 +87,11 @@ vi.mock("@/lib/prisma", () => {
   }
   const prisma = {
     user: {
-      findUnique: async ({ where }: { where: { id: string } }) => {
+      findUnique: async ({ where, select }: { where: { id: string }; select?: Record<string, boolean> }) => {
+        if (m.failCutoffReads > 0 && select && Object.keys(select).join() === "sessionsCutoffAt") {
+          m.failCutoffReads--
+          throw new Error("connection terminated")
+        }
         const u = m.users.get(where.id)
         return u ? { email: `${where.id}@x.test`, sessionVersion: u.sessionVersion ?? 1, deactivatedAt: null, sessionsCutoffAt: u.sessionsCutoffAt, role: "USER", name: where.id, avatar: null } : null
       },
@@ -124,6 +130,11 @@ vi.mock("@/lib/prisma", () => {
         for (const [k, r] of m.rows) if (matches(k, r, where)) { if (data.revoked) r.revoked = true; count++ }
         return { count }
       },
+      deleteMany: async ({ where }: { where: Where }) => {
+        let count = 0
+        for (const [k, r] of [...m.rows]) if (matches(k, r, where)) { m.rows.delete(k); count++ }
+        return { count }
+      },
     },
     revokedSession: {
       findUnique: async ({ where }: { where: { sid: string } }) => (m.revoked.has(where.sid) ? { sid: where.sid } : null),
@@ -152,7 +163,7 @@ vi.mock("@/lib/audit-query", () => ({ resolveAuditAccess: async () => ({ ok: fal
 
 import { NextRequest } from "next/server"
 import { eventBus, BUS_EVENTS, setBusPublisher } from "@/lib/event-bus"
-import { cutoffAfter, forgetSessionKeys, markSessionsEnded, newSessionStamp, recordUserSession, revokeOtherSessions, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
+import { cutoffAfter, forgetSessionKeys, markSessionsEnded, newSessionStamp, recordUserSession, revokeOtherSessions, SessionNotIssuedError, revokeSessionKeys, sessionRejected, sessionStatus } from "@/lib/user-sessions"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { startRealtimeBridge } from "@/lib/realtime-bridge"
 import { POST as appLogout } from "@/app/api/auth/app-logout/route"
@@ -689,18 +700,49 @@ describe("one issued-at value: the session check and the socket revocation alway
     // Meanwhile the user signs out every other session: its row list cannot contain this one yet.
     await revokeOtherSessions("u-alice", keep.sid!)
     expect(m.rows.has(late.sid)).toBe(false)
-    await recordUserSession({ userId: "u-alice", sid: late.sid, sit: late.sit })
+    // The login is not issued (its route answers an error and hands out no token)...
+    await expect(recordUserSession({ userId: "u-alice", sid: late.sid, sit: late.sit })).rejects.toBeInstanceOf(SessionNotIssuedError)
     // A login whose stamp comes after the sign-out is left alone.
     const after = newSessionStamp()
     const afterTok = `t${++n}`
     m.tokens.set(afterTok, { id: "u-alice", sid: after.sid, sit: after.sit, iat: after.sit, exp: after.sit + 3600, sessionVersion: 1 })
     await recordUserSession({ userId: "u-alice", sid: after.sid, sit: after.sit })
 
+    // ...and were its token out anyway, it would be refused everywhere.
     const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
     expect(m.rows.get(late.sid)?.revoked).toBe(true)
     expect(await sessionRejected(m.tokens.get(lateTok)!, "u-alice", cutoffAt)).toBe(true)
     expect((await attempt(lateTok)).result).toBe("Invalid session")
     expect(await sessionRejected(m.tokens.get(afterTok)!, "u-alice", cutoffAt)).toBe(false)
     expect((await attempt(afterTok)).result).toBe("connected")
+  })
+
+  it("a login whose cutoff re-read fails after its row was written is not issued, and its row is never trusted (HTTP and socket)", async () => {
+    const keep = mint("u-alice")
+    const late = newSessionStamp()
+    const lateTok = `t${++n}`
+    m.tokens.set(lateTok, { id: "u-alice", sid: late.sid, sit: late.sit, iat: late.sit, exp: late.sit + 3600, sessionVersion: 1 })
+    await revokeOtherSessions("u-alice", keep.sid!)
+    // The row is written, then the database blinks on the read that would compare it with the cutoff.
+    m.failCutoffReads = 1
+    await expect(recordUserSession({ userId: "u-alice", sid: late.sid, sit: late.sit })).rejects.toBeInstanceOf(SessionNotIssuedError)
+    expect(m.failCutoffReads).toBe(0)
+    expect(m.rows.get(late.sid)?.revoked).toBe(true)
+    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
+    expect(await sessionRejected(m.tokens.get(lateTok)!, "u-alice", cutoffAt)).toBe(true)
+    expect((await attempt(lateTok)).result).toBe("Invalid session")
+  })
+
+  it("a lazily recorded row whose cutoff re-read fails is taken out again, so the token is judged by its issue time", async () => {
+    const keep = mint("u-alice")
+    await revokeOtherSessions("u-alice", keep.sid!)
+    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt!
+    // A row-less token of the cutoff's own second: live, and recorded lazily by its first check.
+    const t = mint("u-alice", { iat: cutoffAt.getTime() / 1000, row: false })
+    m.failCutoffReads = 1
+    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", cutoffAt)).toBe("unknown")
+    expect(m.rows.has(t.sid!)).toBe(false)
+    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", cutoffAt)).toBe("live")
+    expect(m.rows.get(t.sid!)?.revoked).toBe(false)
   })
 })

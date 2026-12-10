@@ -1,4 +1,4 @@
-import { newSessionStamp, recordUserSession } from "@/lib/user-sessions"
+import { newSessionStamp, recordUserSession, SessionNotIssuedError } from "@/lib/user-sessions"
 import { Auth, skipCSRFCheck } from "@auth/core"
 import { encode } from "next-auth/jwt"
 import type { NextRequest } from "next/server"
@@ -7,7 +7,7 @@ import { handlers, nexusNextAuthConfig } from "@/lib/auth"
 import { createLogger } from "@/lib/logger"
 import { verifyCredentialUser, type VerifiedCredentialUser } from "@/lib/credentials-auth"
 import { logAudit } from "@/lib/audit"
-import { currentSessionVersion } from "@/lib/session-issue"
+import { currentSessionVersion, sessionNotIssuedResponse } from "@/lib/session-issue"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -234,7 +234,14 @@ async function handleLegacyCredentialsCallback(request: NextRequest) {
     ? NextResponse.json({ url: redirectUrl })
     : NextResponse.redirect(redirectUrl)
 
-  await applyDirectSessionCookies(response, result.user, request.headers)
+  try {
+    await applyDirectSessionCookies(response, result.user, request.headers)
+  } catch (error) {
+    // Not issued (lib/user-sessions.ts recordUserSession): the response that would carry the cookie is
+    // dropped, so no token goes out.
+    if (error instanceof SessionNotIssuedError) return sessionNotIssuedResponse()
+    throw error
+  }
   log.info("Issued direct session for legacy credentials callback", {
     userId: result.user.id,
     wantsJson,

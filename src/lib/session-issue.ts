@@ -1,8 +1,19 @@
 import { encode } from "next-auth/jwt"
-import type { NextResponse } from "next/server"
+import { NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { getSessionCookieName, shouldUseSecureAuthCookies } from "@/lib/session-cookie"
 import { newSessionStamp, recordUserSession } from "@/lib/user-sessions"
+
+/**
+ * The answer of a sign-in whose session could not be issued (recordUserSession threw
+ * SessionNotIssuedError): no token, no cookie. Retryable: a new attempt gets a new session.
+ */
+export function sessionNotIssuedResponse(): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: "SessionUnavailable", message: "Tidak bisa masuk sekarang. Coba lagi sebentar lagi." },
+    { status: 503, headers: { "Cache-Control": "no-store" } },
+  )
+}
 
 /** Same lifetime every sign-in route uses. */
 export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60

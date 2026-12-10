@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { logAudit } from '@/lib/audit'
 import { checkCredentialUser } from '@/lib/credentials-auth'
 import { createLogger } from '@/lib/logger'
-import { currentSessionVersion } from "@/lib/session-issue"
+import { currentSessionVersion, sessionNotIssuedResponse } from "@/lib/session-issue"
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -155,7 +155,12 @@ export async function POST(request: NextRequest) {
       sit,
     },
   })
-  await recordUserSession({ userId: result.user.id, sid, sit, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  try {
+    await recordUserSession({ userId: result.user.id, sid, sit, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  } catch {
+    // Not issued (lib/user-sessions.ts recordUserSession): no token goes out.
+    return sessionNotIssuedResponse()
+  }
 
   await logAudit({
     action: 'login',

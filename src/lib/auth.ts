@@ -99,13 +99,18 @@ export const nexusNextAuthConfig = {
             const stamp = newSessionStamp()
             token.sid = stamp.sid
             token.sit = stamp.sit
-            await recordUserSession({
-              userId: token.id as string,
-              sid: stamp.sid,
-              sit: stamp.sit,
-              headers: reqHeaders,
-              expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000),
-            })
+            try {
+              await recordUserSession({
+                userId: token.id as string,
+                sid: stamp.sid,
+                sit: stamp.sit,
+                headers: reqHeaders,
+                expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000),
+              })
+            } catch {
+              // Not issued (lib/user-sessions.ts recordUserSession): no session for this sign-in.
+              return null
+            }
           }
           if (dbUser && sessionVersionRejects(token.sessionVersion, dbUser.sessionVersion)) {
             return null

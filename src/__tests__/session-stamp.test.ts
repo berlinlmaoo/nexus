@@ -5,28 +5,49 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // `sit` claim and its ledger row's createdAt. The JWT's own `iat` is the encoder's clock reading, which can
 // fall on the other side of a "sign out other sessions" cutoff from the row's write time; `sit` cannot.
 
-const m = vi.hoisted(() => ({ rows: [] as Array<{ token: string; createdAt: Date }> }))
+const m = vi.hoisted(() => ({
+  rows: [] as Array<{ token: string; createdAt: Date; revoked?: boolean }>,
+  // The re-read of the cutoff after the ledger insert fails while set (the database blinking).
+  failCutoffRead: false,
+}))
 
 vi.mock("@/lib/prisma", () => {
   const prisma = {
+    user: {
+      findUnique: async ({ select }: { select: Record<string, boolean> }) => {
+        if (select.sessionsCutoffAt && m.failCutoffRead) throw new Error("connection terminated")
+        return { sessionsCutoffAt: null, sessionVersion: 3 }
+      },
+    },
     userSession: {
       createMany: async ({ data }: { data: Array<{ token: string; createdAt: Date }> }) => {
         m.rows.push(...data)
         return { count: data.length }
       },
+      updateMany: async ({ where, data }: { where: { token: string }; data: { revoked: boolean } }) => {
+        const hit = m.rows.filter((r) => r.token === where.token)
+        for (const r of hit) r.revoked = data.revoked
+        return { count: hit.length }
+      },
     },
   }
   return { default: prisma, prisma }
 })
+vi.mock("@/lib/credentials-auth", () => ({
+  checkCredentialUser: async () => ({ user: { id: "u-1", name: "A", email: "a@x.test", image: null } }),
+}))
+vi.mock("@/lib/audit", () => ({ logAudit: async () => undefined }))
 
-import { NextResponse } from "next/server"
+import { NextRequest, NextResponse } from "next/server"
 import { decode } from "next-auth/jwt"
 import { reissueSessionCookie } from "@/lib/session-issue"
 import { getSessionCookieName } from "@/lib/session-cookie"
-import { issuedAtOf, newSessionStamp, recordUserSession } from "@/lib/user-sessions"
+import { issuedAtOf, newSessionStamp, recordUserSession, SessionNotIssuedError } from "@/lib/user-sessions"
+import { POST as appLogin } from "@/app/api/auth/app-login/route"
 
 beforeEach(() => {
   m.rows.length = 0
+  m.failCutoffRead = false
   vi.stubEnv("AUTH_SECRET", "test-secret-test-secret-test-secret")
 })
 afterEach(() => {
@@ -63,5 +84,28 @@ describe("one issued-at value per session", () => {
     expect(issuedAtOf({ sit: 100, iat: 105 })).toBe(100)
     expect(issuedAtOf({ iat: 105 })).toBe(105)
     expect(issuedAtOf({})).toBeNull()
+  })
+})
+
+describe("a session whose row cannot be checked against the cutoff is not issued", () => {
+  it("app login: the cutoff re-read fails after the insert -> 503, no token, row revoked", async () => {
+    m.failCutoffRead = true
+    const res = await appLogin(new NextRequest("http://x.test/api/auth/app-login", {
+      method: "POST",
+      body: JSON.stringify({ email: "a@x.test", password: "pw" }),
+    }))
+    expect(res.status).toBe(503)
+    const body = await res.json()
+    expect(body).toMatchObject({ ok: false, error: "SessionUnavailable" })
+    expect(body.token).toBeUndefined()
+    expect(m.rows).toHaveLength(1)
+    expect(m.rows[0].revoked).toBe(true)
+  })
+
+  it("reissued cookie: the same failure throws and sets no cookie", async () => {
+    m.failCutoffRead = true
+    const res = NextResponse.json({ ok: true })
+    await expect(reissueSessionCookie(res, { id: "u-1", name: "A", email: "a@x.test", avatar: null }, 3)).rejects.toBeInstanceOf(SessionNotIssuedError)
+    expect(res.cookies.get(getSessionCookieName())).toBeUndefined()
   })
 })
