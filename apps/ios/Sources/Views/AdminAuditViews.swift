@@ -303,7 +303,7 @@ struct AdminAuditSection: View {
 
     /// The head of the log, re-read without a sound: no spinner, no error, no offline notice. A
     /// failed request leaves the list exactly as it was — the next tick or a pull to refresh tries
-    /// again — unless the server refused this account (401/403): then the list and the copy on disk
+    /// again, unless the server refused this account (401/403): then the list and the copy on disk
     /// are dropped and the no-access state shows. Rows already on screen are updated in place by id
     /// (a "Restorable" that became "Restored"); newer rows go in on top only while the top is in
     /// view; the pages loaded below the window stay as they are.
