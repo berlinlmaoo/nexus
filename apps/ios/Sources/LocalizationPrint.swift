@@ -10,6 +10,7 @@ import Foundation
 
 extension AppLanguage {
     static let indonesianPrint: [String: String] = [
+        "%d page × %d": "%d halaman × %d",
         "%d pages × %d": "%d halaman × %d",
         "At most %d pages per print.": "Maksimal %d halaman per print.",
         "Black & white": "Hitam-putih",
@@ -25,7 +26,7 @@ extension AppLanguage {
         "Nothing was printed in this period. Try another date or person.": "Tidak ada yang dicetak di periode ini. Coba tanggal atau orang lain.",
         "Page": "Halaman",
         "Print": "Cetak",
-        "Print a Legal document or a page from its ••• menu.": "Cetak dokumen Legal atau halaman dari menu •••-nya.",
+        "Print a file from the Print screen, a Legal document, or a page from its ••• menu.": "Cetak file dari layar Cetak, dokumen Legal, atau halaman dari menu •••-nya.",
         "Print failed": "Print gagal",
         "Print log": "Riwayat print",
         "Printed": "Sudah dicetak",
@@ -40,6 +41,7 @@ extension AppLanguage {
         "Too many pages: at most %d per print.": "Terlalu banyak halaman: maksimal %d per print.",
         "You've printed 20 times this hour. Try again later.": "Kamu sudah print 20 kali dalam sejam. Coba lagi nanti.",
         // Print screen: an uploaded file (18 Nov 2026). "Choose a file" and "Pages" already have entries.
+        "%d page": "%d halaman",
         "%d pages": "%d halaman",
         "All pages": "Semua halaman",
         "Choose another file": "Pilih file lain",

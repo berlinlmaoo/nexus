@@ -204,7 +204,7 @@ struct PrintUploadView: View {
                     Text(upload.fileName.isEmpty ? T("Uploaded file") : upload.fileName)
                         .font(NXFont.text(15, .semibold)).foregroundStyle(NX.foreground)
                         .lineLimit(2).truncationMode(.middle)
-                    Text(String(format: T("%d pages"), upload.pages))
+                    Text(String(format: upload.pages == 1 ? T("%d page") : T("%d pages"), upload.pages))
                         .font(NXFont.text(13)).foregroundStyle(NX.mutedFg)
                 }
                 Spacer(minLength: 0)

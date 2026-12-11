@@ -148,7 +148,7 @@ struct PrintJob: Decodable, Identifiable, Hashable, Sendable {
     }
     /// "3 pages × 2"; without a page count (not counted yet), just "× 2".
     var pagesLabel: String {
-        if let pages { return String(format: T("%d pages × %d"), pages, copies) }
+        if let pages { return String(format: pages == 1 ? T("%d page × %d") : T("%d pages × %d"), pages, copies) }
         return "× \(copies)"
     }
     var kindIcon: String {

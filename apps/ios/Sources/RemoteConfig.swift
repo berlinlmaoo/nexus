@@ -80,13 +80,13 @@ final class RemoteConfig {
     var meetingMaxMinutes: Int { max(1, body.values?.meetingMaxMinutes ?? 180) }
     var meetingMaxBytes: Int { max(1, body.values?.meetingMaxMB ?? 500) * 1_048_576 }
     var meetingAudioRetentionDays: Int { max(1, body.values?.meetingAudioRetentionDays ?? 30) }
-    /// Print to the office printer. NOT in the mobile apps (owner, 24 Nov 2026: Print is a web feature), so
-    /// this is false whatever the server says. Every entry point reads it: the More tile and the iPad/Mac
-    /// sidebar row, Docs and Legal print buttons, Settings › Print log, and `/print` links from print_done /
-    /// print_failed notifications (NotificationTarget). The Print screens stay in the code, unreachable.
-    /// The server's own switch is still decoded (`body.printing`) so turning this back on is one line.
+    /// Print to the office printer. Print on all platforms (owner, Dec 2026), so the app follows the server's
+    /// `printing.enabled` like the web does. Every entry point reads `printingEnabled`: the More tile and the
+    /// iPad/Mac sidebar row, Docs and Legal print buttons, Settings › Print log, and `/print` links from
+    /// print_done / print_failed notifications (NotificationTarget). Kept as one constant so the mobile apps can
+    /// be switched off again in one line.
     /// A constant outside the main actor, so link parsing (NotificationTarget) can read it anywhere.
-    nonisolated static let mobilePrinting = false
+    nonisolated static let mobilePrinting = true
     var printingEnabled: Bool { Self.mobilePrinting && (body.printing?.enabled ?? false) }
     var printerName: String? { body.printing?.printerName.flatMap { $0.isEmpty ? nil : $0 } }
     var printingMaxCopies: Int { max(1, body.printing?.maxCopies ?? 5) }

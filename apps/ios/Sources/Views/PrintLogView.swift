@@ -52,7 +52,7 @@ struct PrintLogView: View {
             } else if jobs.isEmpty {
                 EmptyState(icon: "printer", title: T("No prints yet"),
                            subtitle: filtered ? T("Nothing was printed in this period. Try another date or person.")
-                                              : T("Print a Legal document or a page from its ••• menu."))
+                                              : T("Print a file from the Print screen, a Legal document, or a page from its ••• menu."))
                     .listRowBackground(Color.clear)
             } else {
                 Section {
@@ -82,7 +82,7 @@ struct PrintLogView: View {
             if canSeeAll {
                 Picker(T("Person"), selection: $person) {
                     Text(T("Everyone")).tag("")
-                    ForEach(people) { p in Text(p.name.isEmpty ? "—" : p.name).tag(p.id) }
+                    ForEach(people) { p in Text(p.name.isEmpty ? T("Unknown") : p.name).tag(p.id) }
                 }
             }
             Picker(T("Period"), selection: $period) {
@@ -159,7 +159,7 @@ struct PrintLogRow: View {
                 .accessibilityLabel(job.kindLabel)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(job.title.isEmpty ? "—" : job.title)
+                    Text(UntitledText.any(job.title))
                         .font(NXFont.text(15, .semibold)).foregroundStyle(NX.foreground)
                         .lineLimit(2)
                     Spacer(minLength: 4)
