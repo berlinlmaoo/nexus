@@ -1,4 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
+import type { ModalState } from "@/lib/modal-queue-core";
+import { createModalQueue } from "@/lib/modal-queue-core";
 
 /**
  * One app-level modal at a time (QA final 19 Oct 2026, C-D1: the App Store promo and "XP cut" opened on top
@@ -10,38 +12,22 @@ import { useEffect, useSyncExternalStore } from "react";
  * ones behind it back, so a promo never flashes up and then vanishes when the XP alert's data arrives.
  * The modal on screen keeps its turn until it closes (no pre-emption).
  *
- * Order (lower first): XP cut 10 · announcement / warning letter 20 · attendance reminder 30 · App Store 40.
+ * Order (lower first): XP cut 10 · announcement / warning letter 20 · attendance reminder 30 · What's new 35 ·
+ * App Store 40. What's new comes once per version, so it goes before the promo that returns every visit.
  * iOS/Android follow the same order for their start-up sheets.
  */
-export type ModalState = "want" | "pending" | "idle";
-export const MODAL_ORDER = { xpPenalty: 10, announcement: 20, attendanceReminder: 30, appStore: 40 } as const;
 
-const entries = new Map<string, { order: number; state: ModalState }>();
-let holder: string | null = null;
-const listeners = new Set<() => void>();
+export type { ModalState };
+export const MODAL_ORDER = { xpPenalty: 10, announcement: 20, attendanceReminder: 30, whatsNew: 35, appStore: 40 } as const;
 
-function recompute() {
-  if (holder && entries.get(holder)?.state !== "want") holder = null;
-  if (!holder) {
-    const next = [...entries.entries()]
-      .filter(([, e]) => e.state !== "idle")
-      .sort((a, b) => a[1].order - b[1].order)[0];
-    if (next && next[1].state === "want") holder = next[0];
-  }
-  listeners.forEach((l) => l());
-}
-
-function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => { listeners.delete(l); };
-}
+/** The app's one queue (the rules live in modal-queue-core.ts, unchanged when they moved there). */
+const queue = createModalQueue();
 
 /** True when this modal may be on screen now. */
 export function useModalTurn(id: keyof typeof MODAL_ORDER, state: ModalState): boolean {
   useEffect(() => {
-    entries.set(id, { order: MODAL_ORDER[id], state });
-    recompute();
+    queue.set(id, MODAL_ORDER[id], state);
   }, [id, state]);
-  useEffect(() => () => { entries.delete(id); recompute(); }, [id]);
-  return useSyncExternalStore(subscribe, () => holder === id, () => false);
+  useEffect(() => () => { queue.remove(id); }, [id]);
+  return useSyncExternalStore(queue.subscribe, () => queue.holder() === id, () => false);
 }
