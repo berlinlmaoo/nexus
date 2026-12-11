@@ -25,7 +25,7 @@ extension AppLanguage {
         "Nothing was printed in this period. Try another date or person.": "Tidak ada yang dicetak di periode ini. Coba tanggal atau orang lain.",
         "Page": "Halaman",
         "Print": "Cetak",
-        "Print a Legal document or a page from its ••• menu.": "Cetak dokumen Legal atau halaman dari menu •••-nya.",
+        "Print a file from the Print screen, a Legal document, or a page from its ••• menu.": "Cetak file dari layar Cetak, dokumen Legal, atau halaman dari menu •••-nya.",
         "Print failed": "Print gagal",
         "Print log": "Riwayat print",
         "Printed": "Sudah dicetak",

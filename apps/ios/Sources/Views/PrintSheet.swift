@@ -40,7 +40,7 @@ struct PrintSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent(T("Printer"), value: config.printerName ?? "—")
+                    if let name = config.printerName { LabeledContent(T("Printer"), value: name) }
                     if job == nil { PrinterStatusPanel(status: printer.status, failed: printer.failed, showNote: false) }
                     if !title.isEmpty {
                         LabeledContent(T("Document"), value: title)
