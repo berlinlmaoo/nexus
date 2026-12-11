@@ -1,11 +1,11 @@
-import { recordUserSession } from "@/lib/user-sessions"
+import { newSessionStamp, recordUserSession } from "@/lib/user-sessions"
 import { encode } from 'next-auth/jwt'
 import { checkRateLimitByKey, trustedClientIp } from '@/lib/rate-limit'
 import { NextRequest, NextResponse } from 'next/server'
 import { logAudit } from '@/lib/audit'
 import { checkCredentialUser } from '@/lib/credentials-auth'
 import { createLogger } from '@/lib/logger'
-import { currentSessionVersion, newSessionId } from "@/lib/session-issue"
+import { currentSessionVersion, sessionNotIssuedResponse } from "@/lib/session-issue"
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -139,7 +139,7 @@ export async function POST(request: NextRequest) {
   const cookieName = getSessionCookieName()
   const secureCookies = shouldUseSecureAuthCookies()
   const expires = new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000)
-  const sid = newSessionId()
+  const { sid, sit } = newSessionStamp()
   const sessionToken = await encode({
     secret,
     salt: cookieName,
@@ -152,9 +152,15 @@ export async function POST(request: NextRequest) {
       picture: result.user.image,
       sessionVersion: await currentSessionVersion(result.user.id),
       sid,
+      sit,
     },
   })
-  await recordUserSession({ userId: result.user.id, sid, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  try {
+    await recordUserSession({ userId: result.user.id, sid, sit, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  } catch {
+    // Not issued (lib/user-sessions.ts recordUserSession): no token goes out.
+    return sessionNotIssuedResponse()
+  }
 
   await logAudit({
     action: 'login',

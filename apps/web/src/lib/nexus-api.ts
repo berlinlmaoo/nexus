@@ -1,4 +1,5 @@
 import { getLang, t } from "@/lib/lang";
+import { reconnectSocket } from "@/lib/socket";
 import type { CalItem, CalItemsResponse, CalRules, CalStructure } from "@/lib/calendar/core";
 
 export type NexusUser = {
@@ -3135,7 +3136,8 @@ export const nexusApi = {
   updateProfile: (payload: { name?: string; phoneNumber?: string | null; dndUntil?: string | null; markOnboarded?: boolean }) => apiFetch<{ user?: NexusUser }>("/api/user/profile", { method: "PATCH", body: JSON.stringify(payload) }),
   requestEmailChange: (email: string, currentPassword: string) => apiFetch<{ ok: boolean; resendInSeconds?: number }>("/api/user/email/request", { method: "POST", body: JSON.stringify({ email, currentPassword }) }),
   verifyEmailChange: (email: string, code: string) => apiFetch<{ ok: boolean; email: string }>("/api/user/email/verify", { method: "POST", body: JSON.stringify({ email, code }) }),
-  changePassword: (currentPassword: string, newPassword: string) => apiFetch<{ success?: boolean }>("/api/user/password", { method: "PATCH", body: JSON.stringify({ currentPassword, newPassword }) }),
+  // The change ends every other session and closes this tab's socket; reconnect it on the new cookie.
+  changePassword: (currentPassword: string, newPassword: string) => apiFetch<{ success?: boolean }>("/api/user/password", { method: "PATCH", body: JSON.stringify({ currentPassword, newPassword }) }).then((r) => { reconnectSocket(); return r; }),
   notificationPreferences: () => apiFetch<{ preferences?: NexusNotificationPrefs }>("/api/notifications/preferences"),
   updateNotificationPreferences: (payload: Partial<NexusNotificationPrefs>) => apiFetch<{ preferences?: NexusNotificationPrefs }>("/api/notifications/preferences", { method: "PATCH", body: JSON.stringify(payload) }),
 

@@ -133,6 +133,18 @@ export const BUS_EVENTS = {
    * { id, kind } to the reporter's `user:<id>` + every BoD/OAA of its workspace (19 Oct 2026). lib/complaint-realtime.ts.
    */
   COMPLAINT_CHANGED: "complaint-changed",
+  /**
+   * Sessions of this user were signed out (logout, Settings > Active sessions, a sessionVersion bump,
+   * offboarding): { userId, ...EndedSessions } (lib/user-sessions.ts) names which, and the socket server
+   * closes their sockets. Server-side only (pages/api/socket.ts); nothing is sent to clients.
+   */
+  SESSIONS_ENDED: "sessions-ended",
+} as const
+
+/** Events of this process only (never bridged). */
+export const LOCAL_EVENTS = {
+  /** The bridge (lib/realtime-bridge.ts) is listening (again): whatever it carried while down was lost. */
+  BRIDGE_UP: "realtime-bridge-up",
 } as const
 
 // Every named event crosses processes (lib/realtime-bridge.ts).

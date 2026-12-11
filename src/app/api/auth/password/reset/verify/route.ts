@@ -97,6 +97,7 @@ export async function POST(request: NextRequest) {
 
     const hashedPassword = await bcrypt.hash(validation.data.password, 12)
 
+    const bumpedAt = new Date()
     await prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: user.id },
@@ -120,7 +121,7 @@ export async function POST(request: NextRequest) {
         },
       })
     })
-    await markSessionsEnded(user.id)
+    await markSessionsEnded(user.id, bumpedAt)
 
     await logAudit({
       action: "update",

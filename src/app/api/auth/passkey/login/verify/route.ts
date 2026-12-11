@@ -1,4 +1,4 @@
-import { recordUserSession } from "@/lib/user-sessions"
+import { newSessionStamp, recordUserSession } from "@/lib/user-sessions"
 import { NextRequest, NextResponse } from "next/server"
 import { encode } from "next-auth/jwt"
 import { verifyAuthenticationResponse } from "@simplewebauthn/server"
@@ -10,7 +10,7 @@ import { DEACTIVATED_ACCOUNT_MESSAGE } from "@/lib/credentials-auth"
 const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 import { getSessionCookieName, shouldUseSecureAuthCookies } from "@/lib/session-cookie"
-import { currentSessionVersion, newSessionId } from "@/lib/session-issue"
+import { currentSessionVersion, sessionNotIssuedResponse } from "@/lib/session-issue"
 
 /**
  * Step 2: verify the signature and issue exactly the session `app-login` issues, so every existing
@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
   if (!secret) return NextResponse.json({ ok: false, error: "Configuration" }, { status: 500 })
 
   const cookieName = getSessionCookieName()
-  const sid = newSessionId()
+  const { sid, sit } = newSessionStamp()
   const token = await encode({
     secret,
     salt: cookieName,
@@ -87,9 +87,15 @@ export async function POST(request: NextRequest) {
       picture: passkey.user.avatar,
       sessionVersion: await currentSessionVersion(passkey.user.id),
       sid,
+      sit,
     },
   })
-  await recordUserSession({ userId: passkey.user.id, sid, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  try {
+    await recordUserSession({ userId: passkey.user.id, sid, sit, headers: request.headers, expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000) })
+  } catch {
+    // Not issued (lib/user-sessions.ts recordUserSession): no token goes out.
+    return sessionNotIssuedResponse()
+  }
 
   await logAudit({
     action: "login",

@@ -1,6 +1,6 @@
 import pg from "pg"
 import { randomUUID } from "crypto"
-import { eventBus, setBusPublisher } from "@/lib/event-bus"
+import { eventBus, setBusPublisher, LOCAL_EVENTS } from "@/lib/event-bus"
 import { createLogger } from "@/lib/logger"
 import { slotName } from "@/lib/bluegreen"
 
@@ -151,6 +151,8 @@ async function connect(s: BridgeState): Promise<void> {
     s.lastError = null
     setBusPublisher((event, data) => publish(s, event, data))
     log.info("realtime bridge up", { origin: s.origin, slot: slotName() })
+    // Events sent while it was down are gone; listeners that cannot afford that re-check (pages/api/socket.ts).
+    try { eventBus.emit(LOCAL_EVENTS.BRIDGE_UP) } catch (error) { log.warn("bridge-up listener failed", { error: String(error) }) }
   } catch (error) {
     // A standby replica ("cannot execute LISTEN during recovery"), or the database is away: try again later.
     if (s.lastError !== String(error)) log.warn("realtime bridge unavailable; retrying", { error: String(error) })
