@@ -99,7 +99,8 @@ export function WhatsNewHost() {
   const user = profile.data?.user;
   const userId = user?.id ?? "";
   const [asked, setAsked] = useState(false);
-  // Bumped when the dialog closes, so the state below is read again after the seen version was stored.
+  // Bumped when the dialog closes, so the state below is read again once "seen" is recorded (in memory, and in
+  // storage when it takes the write).
   const [closes, bumpCloses] = useReducer((n: number) => n + 1, 0);
 
   useEffect(() => {
@@ -112,7 +113,7 @@ export function WhatsNewHost() {
   // which the queue hears "idle" from a loaded profile, and the App Store promo takes the turn and keeps it.
   const state = useMemo(
     () => whatsNewQueueState({ profilePending: profile.isPending, user, storage: storage() }),
-    // `closes` re-reads storage after "seen" was written.
+    // `closes` re-reads the seen state after a close.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [profile.isPending, user?.id, user?.onboardedAt, user?.avatar, closes],
   );

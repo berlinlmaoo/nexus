@@ -172,6 +172,14 @@ export function seenKey(userId: string): string {
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
+/**
+ * Closed in this page, per person and version, whatever storage did. Storage is the cross-reload memory and can
+ * fail on write (quota full) while reads still work: without this the closed dialog would read "due" again, stay
+ * open and keep the start-up turn from the promo behind it (Argus, PR #14).
+ */
+const dismissedHere = new Set<string>();
+const dismissKey = (userId: string, version: string) => `${userId}\n${version}`;
+
 /** Due when this version has notes and this person has not been shown them in this browser (Android `due`).
  *  Storage that throws (some privacy modes) means "not due": an unrememberable dialog would come back on every
  *  load, and the menu entry still opens it. */
@@ -181,6 +189,7 @@ export function whatsNewDue(
   version: string = WHATS_NEW_VERSION,
 ): boolean {
   if (!userId || whatsNewEntries(version).length === 0 || !storage) return false;
+  if (dismissedHere.has(dismissKey(userId, version))) return false;
   try {
     return storage.getItem(seenKey(userId)) !== version;
   } catch {
@@ -209,13 +218,16 @@ export function whatsNewQueueState(input: {
   return whatsNewDue(input.storage, user.id, input.version) ? "want" : "idle";
 }
 
-/** Remembers that this person has seen this version's notes (Android `seen`, iOS onDismiss). */
+/** Remembers that this person has seen this version's notes (Android `seen`, iOS onDismiss): at once for this page,
+ *  and in storage for the next load when storage takes the write. */
 export function markWhatsNewSeen(
   storage: StorageLike | null | undefined,
   userId: string,
   version: string = WHATS_NEW_VERSION,
 ): void {
-  if (!userId || !storage) return;
+  if (!userId) return;
+  dismissedHere.add(dismissKey(userId, version));
+  if (!storage) return;
   try {
     storage.setItem(seenKey(userId), version);
   } catch {

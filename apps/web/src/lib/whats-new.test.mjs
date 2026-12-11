@@ -47,8 +47,8 @@ markWhatsNewSeen(s, "u1");
 assert.equal(s.map.get(seenKey("u1")), WHATS_NEW_VERSION);
 assert.equal(whatsNewDue(s, "u1"), false);
 assert.equal(whatsNewDue(s, "u2"), true, "another person in the same browser still gets it");
-s.setItem(seenKey("u1"), "0.1.5");
-assert.equal(whatsNewDue(s, "u1"), true, "an older version seen means the new one is due");
+s.setItem(seenKey("u3"), "0.1.5");
+assert.equal(whatsNewDue(s, "u3"), true, "an older version seen means the new one is due");
 assert.equal(whatsNewDue(s, "u1", "9.9.9"), false, "nothing to show for a version without notes");
 
 // No user yet, no storage, or storage that throws: never due, never crashes.
@@ -70,7 +70,7 @@ markWhatsNewSeen(throwing, "u1");
 {
   const store = memory();
   const q = createModalQueue();
-  const me = { id: "u1", onboardedAt: "2026-12-01T00:00:00Z", avatar: "/a.png" };
+  const me = { id: "q1", onboardedAt: "2026-12-01T00:00:00Z", avatar: "/a.png" };
   const report = (profilePending, user) =>
     q.set("whatsNew", 35, whatsNewQueueState({ profilePending, user, storage: store }));
 
@@ -91,7 +91,7 @@ markWhatsNewSeen(throwing, "u1");
   assert.equal(q.holder(), "whatsNew", "What's new shows first");
 
   // Closed: seen is stored, What's new goes idle, and the promo gets its turn.
-  markWhatsNewSeen(store, "u1");
+  markWhatsNewSeen(store, "q1");
   report(false, me);
   assert.equal(q.holder(), "appStore", "the promo shows after What's new closes");
 
@@ -111,6 +111,71 @@ markWhatsNewSeen(throwing, "u1");
   q.set("whatsNew", 35, "idle");
   q.set("whatsNew", 35, "want");
   assert.equal(q.holder(), "appStore");
+}
+
+// Storage that reads but cannot write (quota full), or cannot even read (Argus, PR #14): closing still closes, the
+// turn passes to the promo, nothing throws. The next page load falls back to what storage holds.
+{
+  const me = { id: "quota1", onboardedAt: "2026-12-01T00:00:00Z", avatar: "/a.png" };
+  const full = {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    },
+  };
+  const q = createModalQueue();
+  const report = () =>
+    q.set("whatsNew", 35, whatsNewQueueState({ profilePending: false, user: me, storage: full }));
+  report();
+  q.set("appStore", 40, "want");
+  assert.equal(q.holder(), "whatsNew", "quota full: What's new shows first");
+  assert.doesNotThrow(() => markWhatsNewSeen(full, "quota1"));
+  report();
+  assert.equal(
+    whatsNewQueueState({ profilePending: false, user: me, storage: full }),
+    "idle",
+    "closed stays closed",
+  );
+  assert.equal(q.holder(), "appStore", "quota full: the promo shows next");
+
+  const unreadable = {
+    getItem: () => {
+      throw new DOMException("denied", "SecurityError");
+    },
+    setItem: () => {
+      throw new DOMException("denied", "SecurityError");
+    },
+  };
+  const reader = { id: "read1", onboardedAt: "2026-12-01T00:00:00Z", avatar: "/a.png" };
+  const q2 = createModalQueue();
+  q2.set("appStore", 40, "want");
+  q2.set(
+    "whatsNew",
+    35,
+    whatsNewQueueState({ profilePending: false, user: reader, storage: unreadable }),
+  );
+  assert.equal(
+    q2.holder(),
+    "appStore",
+    "unreadable storage: not shown by itself, the promo is not blocked",
+  );
+  assert.doesNotThrow(() => markWhatsNewSeen(unreadable, "read1"));
+  assert.equal(whatsNewDue(unreadable, "read1"), false);
+
+  // Persistence across a reload still comes from storage when it works: a fresh module is a fresh page.
+  const fresh = await import("./whats-new.ts?next-page-load");
+  const kept = memory();
+  markWhatsNewSeen(kept, "persist1");
+  assert.equal(
+    fresh.whatsNewDue(kept, "persist1"),
+    false,
+    "seen survives a reload through storage",
+  );
+  assert.equal(
+    fresh.whatsNewDue(full, "quota1"),
+    true,
+    "storage never took the write: due again after a reload",
+  );
 }
 
 // Other answers of the queue state.
