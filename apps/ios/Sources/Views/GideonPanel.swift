@@ -35,7 +35,7 @@ struct GideonLauncher: View {
         // is how the button ended up sitting on top of a chat composer. `homeIsRoot` is the second
         // half: is Home the screen, or only the tab.
         let onHomeTab = hSize == .regular ? router.sidebarScreen == .dashboard : router.tab == .dashboard
-        let onHome = onHomeTab && router.homeIsRoot
+        let onHome = onHomeTab && router.homeIsRoot && !router.homeOverlayOpen
         // GIDEON's own page (iPad / Mac sidebar) binds ⌘O itself: one binding at a time.
         let onGideonPage = hSize == .regular && router.sidebarScreen == .gideon
         Group {

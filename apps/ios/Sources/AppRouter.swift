@@ -153,6 +153,10 @@ final class AppRouter {
     /// included, and it costs one write per push rather than anything per frame.
     var homeIsRoot = true
 
+    /// Home's bell, stat or level panel is open over the screen. The GIDEON launcher hides meanwhile:
+    /// drawn above the whole app, it otherwise sat on the panel's Open Inbox button.
+    var homeOverlayOpen = false
+
     /// iPad and Mac: consumed once by the sidebar, then cleared. A request rather than a piece of
     /// state, so returning to a screen by hand is never undone by a stale flag.
     var sidebarRequest: NXScreen?

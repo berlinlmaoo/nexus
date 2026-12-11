@@ -42,8 +42,8 @@ struct ProjectsView: View {
 
     // grouping
     private static let statusOptions: [ProjectsMenuOption] = [
+        // ProjectsFilterLogic.statusValues, in this order: only what the server's ProjectStatus has.
         .init(value: "all", label: "All projects"), .init(value: "ACTIVE", label: "Active"),
-        .init(value: "PLANNING", label: "Planning"), .init(value: "ON_HOLD", label: "On hold"),
         .init(value: "COMPLETED", label: "Completed"), .init(value: "ARCHIVED", label: "Archived"),
     ]
     private static let sortOptions: [ProjectsMenuOption] = [
@@ -57,7 +57,7 @@ struct ProjectsView: View {
     /// The projects the filter lets through, in the chosen order (web visibleProjects).
     private var visibleProjects: [Project] {
         projects
-            .filter { statusFilter == "all" || ($0.status ?? "ACTIVE").uppercased() == statusFilter }
+            .filter { status == "all" || ($0.status ?? "ACTIVE").uppercased() == status }
             .sorted { a, b in
                 // Ties fall back to the name, so equal rows keep one order between redraws.
                 let byName = a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
@@ -73,8 +73,35 @@ struct ProjectsView: View {
     private var byFolder: [String: [Project]] {
         Dictionary(grouping: visibleProjects.filter { $0.folderId != nil }) { $0.folderId! }
     }
+    /// The filter in force: a remembered value the menu no longer offers counts as "all".
+    private var status: String { ProjectsFilterLogic.normalized(statusFilter) }
+    /// A status filter is on. The folder tree then shows only where the matching projects are, so the
+    /// summary's "0 of 63" is not contradicted by folders still counting their unfiltered contents.
+    private var filterActive: Bool { status != "all" }
+    /// With a filter on: the folders holding a matching project, directly or in a subfolder. nil = all.
+    private var shownFolderIds: Set<String>? {
+        ProjectsFilterLogic.shownFolderIds(
+            filterActive: filterActive,
+            parentOf: Dictionary(folders.map { ($0.id, $0.parentFolderId) }, uniquingKeysWith: { first, _ in first }),
+            matchingFolderIds: visibleProjects.map(\.folderId))
+    }
+    /// A project or folder is being dragged out of this list (iOS 27 reports it). Under a filter that is
+    /// when "No folder" has to be there as a drop target even with no matches of its own.
+    @State private var dragActive = false
+    /// Before iOS 27 the start and end of a drag are not reported, so the target stays, as before the filter
+    /// started hiding empty rows.
+    /// A build against an older SDK cannot track drags (see `ProjectsDragTracking`), so it keeps the target
+    /// even when it runs on iOS 27.
+    private var dragTargetNeeded: Bool {
+        #if canImport(SwiftUI, _version: 8.0)
+        if #available(iOS 27.0, *) { return dragActive }
+        #endif
+        return true
+    }
     private var rootFolders: [ProjectFolder] {
-        folders.filter { $0.parentFolderId == nil }.sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
+        let shown = shownFolderIds
+        return folders.filter { $0.parentFolderId == nil && (shown?.contains($0.id) ?? true) }
+            .sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
     }
     private var ungrouped: [Project] {
         let folderIds = Set(folders.map(\.id))
@@ -274,12 +301,20 @@ struct ProjectsView: View {
                                         statusOptions: Self.statusOptions, sortOptions: Self.sortOptions)
                     let folderTree = tree
                     let rowActions = actions
+                    let shown = shownFolderIds
+                    if filterActive && visibleProjects.isEmpty {
+                        EmptyState(icon: "line.3.horizontal.decrease.circle", title: T("No project matches that"),
+                                   subtitle: T("None of your projects has this status."),
+                                   actionTitle: T("Show all projects"), actionIcon: nil) { statusFilter = "all" }
+                    }
                     ForEach(rootFolders) { f in
-                        FolderNode(folder: f, depth: 0, tree: folderTree, projectsByFolder: byFolder,
+                        FolderNode(folder: f, depth: 0, tree: folderTree, projectsByFolder: byFolder, shownFolderIds: shown,
                                    tallies: tallies, collapsed: $collapsed, actions: rowActions)
                     }
-                    // Only worth a target once there are folders to take things out of.
-                    if !folders.isEmpty {
+                    // Only worth a target once there are folders to take things out of; under a filter,
+                    // when a matching project has no folder, or while something is being dragged.
+                    if ProjectsFilterLogic.showsUnfiledRow(hasFolders: !folders.isEmpty, filterActive: filterActive,
+                                                           matches: visibleProjects.count, unfiledMatches: ungrouped.count, dragActive: dragTargetNeeded) {
                         UnfiledDropZone(isEmpty: ungrouped.isEmpty, count: ungrouped.count,
                                         isExpanded: !collapsed.contains(UnfiledDropZone.collapseKey),
                                         onToggle: {
@@ -298,6 +333,9 @@ struct ProjectsView: View {
                 .padding(.vertical, isRoot ? 24 : 16)
             }
             .refreshable { await load() }
+            .modifier(ProjectsDragTracking(active: $dragActive))
+            // A filter remembered from before "Planning" / "On hold" left the menu shows as All projects.
+            .onAppear { if statusFilter != status { statusFilter = status } }
             // Keyed on the query: typing cancels the previous run, so only the last word searched
             // actually hits the network.
             .task(id: query) { await runSearch(query) }
@@ -801,6 +839,34 @@ struct ProjectFolderLink: View {
     }
 }
 
+/// Reports whether a drag started in the list is under way (iOS 27's drag sessions). Earlier systems
+/// leave `active` alone, and the screen keeps its drop targets on screen instead.
+private struct ProjectsDragTracking: ViewModifier {
+    @Binding var active: Bool
+
+    func body(content: Content) -> some View {
+        // `onDragSessionUpdated` is unavailable on iOS in the iOS 26 SDKs, so `#available` alone does not
+        // compile there. SwiftUI's module version is 8.x from the iOS 27 SDK (7.x in iOS 26), which keys the
+        // check to the SDK rather than the compiler; older SDKs build the fallback.
+        #if canImport(SwiftUI, _version: 8.0)
+        if #available(iOS 27.0, *) {
+            content.onDragSessionUpdated { session in
+                switch session.phase {
+                // Still on through `.ending`: the drop lands on the row, so it must not go before then.
+                case .initial, .active, .ending: if !active { active = true }
+                case .ended, .dataTransferCompleted: if active { active = false }
+                @unknown default: break
+                }
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 /// Collapsible folder section (recurses for sub-folders). The header row takes drops: a project
 /// dragged onto it moves into this folder, a folder dragged onto it becomes its subfolder.
 struct FolderNode: View {
@@ -808,6 +874,8 @@ struct FolderNode: View {
     let depth: Int
     let tree: FolderTree
     let projectsByFolder: [String: [Project]]
+    /// The folders a status filter leaves on screen (nil = no filter, all of them).
+    var shownFolderIds: Set<String>? = nil
     let tallies: [String: ProjectTally]
     @Binding var collapsed: Set<String>
     let actions: ProjectsActions
@@ -815,7 +883,7 @@ struct FolderNode: View {
 
     private var allFolders: [ProjectFolder] { tree.folders }
     private var subFolders: [ProjectFolder] {
-        allFolders.filter { $0.parentFolderId == folder.id }.sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
+        allFolders.filter { $0.parentFolderId == folder.id && (shownFolderIds?.contains($0.id) ?? true) }.sorted { ($0.position ?? 0, $0.name) < ($1.position ?? 0, $1.name) }
     }
     private var directProjects: [Project] { projectsByFolder[folder.id] ?? [] }
     private var isExpanded: Bool { !collapsed.contains(folder.id) }
@@ -879,7 +947,7 @@ struct FolderNode: View {
             if isExpanded {
                 ForEach(subFolders) { sub in
                     FolderNode(folder: sub, depth: depth + 1, tree: tree, projectsByFolder: projectsByFolder,
-                               tallies: tallies, collapsed: $collapsed, actions: actions)
+                               shownFolderIds: shownFolderIds, tallies: tallies, collapsed: $collapsed, actions: actions)
                 }
                 ProjectLinkGroup(projects: directProjects, tree: tree, tallies: tallies, actions: actions)
                 if directProjects.isEmpty && subFolders.isEmpty {
@@ -962,6 +1030,10 @@ struct CreateFolderSheet: View {
                                 .nxSoftField(radius: 12)
                         }
                         field(T("ICON")) {
+                            // Its own sideways scroll: the photo tile and eight emoji are ~430 pt, wider than a
+                            // phone. Laid out as a plain row they widened the whole form past the sheet, which
+                            // the scroll view then centred, cutting off the left edge of every field.
+                            ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 Button { showImporter = true } label: {
                                     ZStack {
@@ -981,6 +1053,9 @@ struct CreateFolderSheet: View {
                                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(icon == ic && photo == nil ? NX.violet : NX.border))
                                         .onTapGesture { icon = ic; photo = nil }
                                 }
+                            }
+                            // Room for the tiles' borders, which the scroll view would clip.
+                            .padding(1)
                             }
                         }
                         field(T("COLOR")) {
