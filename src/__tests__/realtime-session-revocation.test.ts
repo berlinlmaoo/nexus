@@ -29,8 +29,12 @@ const m = vi.hoisted(() => ({
   failRows: new Set<string>(),
   // The periodic re-check's batch read fails while set (the database blinking).
   failSweep: false,
-  // The next N reads of a user's sessionsCutoffAt alone (the re-read after a ledger insert) fail.
+  // The next N reads of a user's sessionsCutoffAt alone (the check before a ledger insert) fail.
   failCutoffReads: 0,
+  // A one-shot gate on that read: entered once the cutoff was read, before the row is written.
+  cutoffGate: null as { entered: () => void; release: Promise<void> } | null,
+  // Deleting ledger rows fails while set (the database still down for a cleanup).
+  failDeletes: false,
   // Session key → a gate its next ledger read waits on, holding what it read before waiting (a stale read).
   rowGates: new Map<string, { entered: () => void; release: Promise<void> }>(),
   // A one-shot gate on the row list "sign out other sessions" reads (where revoked = false).
@@ -73,6 +77,28 @@ vi.mock("pg", async () => {
 })
 
 vi.mock("@/lib/prisma", () => {
+  // The user row's lock: `SELECT … FOR SHARE` in a session insert holds it until its transaction ends, and
+  // the cutoff UPDATE of "sign out other sessions" waits for it (Postgres: FOR SHARE conflicts with the
+  // UPDATE's row lock). One mutex per user here (two inserts also serialize, which Postgres would not do).
+  const lockChain = new Map<string, Promise<void>>()
+  const lockUser = async (userId: string): Promise<() => void> => {
+    const prev = lockChain.get(userId) ?? Promise.resolve()
+    let release!: () => void
+    const held = new Promise<void>((r) => { release = r })
+    lockChain.set(userId, prev.then(() => held))
+    await prev
+    return release
+  }
+  const cutoffRead = async (userId: string): Promise<Date | null | undefined> => {
+    if (m.failCutoffReads > 0) {
+      m.failCutoffReads--
+      throw new Error("connection terminated")
+    }
+    const cutoff = m.users.get(userId)?.sessionsCutoffAt
+    const gate = m.cutoffGate
+    if (gate) { m.cutoffGate = null; gate.entered(); await gate.release }
+    return cutoff
+  }
   type Where = { token?: string | { in?: string[]; not?: string }; userId?: string; revoked?: boolean; createdAt?: { lt?: Date } }
   const matches = (key: string, row: { userId: string; revoked: boolean; createdAt: Date }, w: Where) => {
     if (w.createdAt?.lt && !(row.createdAt.getTime() < w.createdAt.lt.getTime())) return false
@@ -85,12 +111,39 @@ vi.mock("@/lib/prisma", () => {
     }
     return true
   }
+  // An interactive transaction: rows it writes are seen by others only once it commits; an error rolls
+  // them back.
+  const $transaction = async <T,>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+    const staged: Array<{ token: string; userId: string; expiresAt: Date; createdAt?: Date }> = []
+    const unlocks: Array<() => void> = []
+    const tx = {
+      $queryRaw: async (_sql: TemplateStringsArray, userId: string) => {
+        unlocks.push(await lockUser(userId))
+        const cutoff = await cutoffRead(userId)
+        return m.users.has(userId) ? [{ sessionsCutoffAt: cutoff ?? null }] : []
+      },
+      userSession: {
+        createMany: async ({ data }: { data: typeof staged }) => {
+          staged.push(...data)
+          return { count: data.length }
+        },
+      },
+    }
+    try {
+      const out = await fn(tx)
+      for (const d of staged) if (!m.rows.has(d.token)) m.rows.set(d.token, { userId: d.userId, revoked: false, lastActiveAt: new Date(), expiresAt: d.expiresAt, createdAt: d.createdAt ?? new Date() })
+      return out
+    } finally {
+      for (const u of unlocks) u()
+    }
+  }
   const prisma = {
+    $transaction,
     user: {
       findUnique: async ({ where, select }: { where: { id: string }; select?: Record<string, boolean> }) => {
-        if (m.failCutoffReads > 0 && select && Object.keys(select).join() === "sessionsCutoffAt") {
-          m.failCutoffReads--
-          throw new Error("connection terminated")
+        if (select && Object.keys(select).join() === "sessionsCutoffAt") {
+          const cutoff = await cutoffRead(where.id)
+          return m.users.has(where.id) ? { sessionsCutoffAt: cutoff } : null
         }
         const u = m.users.get(where.id)
         return u ? { email: `${where.id}@x.test`, sessionVersion: u.sessionVersion ?? 1, deactivatedAt: null, sessionsCutoffAt: u.sessionsCutoffAt, role: "USER", name: where.id, avatar: null } : null
@@ -102,8 +155,10 @@ vi.mock("@/lib/prisma", () => {
         }))
       },
       update: async ({ where, data }: { where: { id: string }; data: { sessionsCutoffAt?: Date } }) => {
+        const unlock = await lockUser(where.id)
         const u = m.users.get(where.id)!
         if (data.sessionsCutoffAt) u.sessionsCutoffAt = data.sessionsCutoffAt
+        unlock()
         return u
       },
     },
@@ -131,6 +186,7 @@ vi.mock("@/lib/prisma", () => {
         return { count }
       },
       deleteMany: async ({ where }: { where: Where }) => {
+        if (m.failDeletes) throw new Error("connection terminated")
         let count = 0
         for (const [k, r] of [...m.rows]) if (matches(k, r, where)) { m.rows.delete(k); count++ }
         return { count }
@@ -379,7 +435,8 @@ describe("unknown session state, cutoff races, legacy ids", () => {
     // The cutoff the caller read (none) is older than the database's.
     m.users.get("u-alice")!.sessionsCutoffAt = new Date(Date.now() - 1_000)
     expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", null)).toBe("rejected")
-    expect(m.rows.get(t.sid!)?.revoked).toBe(true)
+    // Checked before it was written: no row at all.
+    expect(m.rows.has(t.sid!)).toBe(false)
   })
 
   it("app-logout of a legacy-id token without a sid ends the sockets the handshake knows under the new id", async () => {
@@ -700,8 +757,9 @@ describe("one issued-at value: the session check and the socket revocation alway
     // Meanwhile the user signs out every other session: its row list cannot contain this one yet.
     await revokeOtherSessions("u-alice", keep.sid!)
     expect(m.rows.has(late.sid)).toBe(false)
-    // The login is not issued (its route answers an error and hands out no token)...
+    // The login is not issued (its route answers an error and hands out no token), and writes no row...
     await expect(recordUserSession({ userId: "u-alice", sid: late.sid, sit: late.sit })).rejects.toBeInstanceOf(SessionNotIssuedError)
+    expect(m.rows.has(late.sid)).toBe(false)
     // A login whose stamp comes after the sign-out is left alone.
     const after = newSessionStamp()
     const afterTok = `t${++n}`
@@ -710,7 +768,6 @@ describe("one issued-at value: the session check and the socket revocation alway
 
     // ...and were its token out anyway, it would be refused everywhere.
     const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
-    expect(m.rows.get(late.sid)?.revoked).toBe(true)
     expect(await sessionRejected(m.tokens.get(lateTok)!, "u-alice", cutoffAt)).toBe(true)
     expect((await attempt(lateTok)).result).toBe("Invalid session")
     expect(await sessionRejected(m.tokens.get(afterTok)!, "u-alice", cutoffAt)).toBe(false)
@@ -723,26 +780,67 @@ describe("one issued-at value: the session check and the socket revocation alway
     const lateTok = `t${++n}`
     m.tokens.set(lateTok, { id: "u-alice", sid: late.sid, sit: late.sit, iat: late.sit, exp: late.sit + 3600, sessionVersion: 1 })
     await revokeOtherSessions("u-alice", keep.sid!)
-    // The row is written, then the database blinks on the read that would compare it with the cutoff.
+    // The database blinks on the read that compares the session with the cutoff (and on any cleanup).
     m.failCutoffReads = 1
+    m.failDeletes = true
     await expect(recordUserSession({ userId: "u-alice", sid: late.sid, sit: late.sit })).rejects.toBeInstanceOf(SessionNotIssuedError)
+    m.failDeletes = false
     expect(m.failCutoffReads).toBe(0)
-    expect(m.rows.get(late.sid)?.revoked).toBe(true)
+    expect(m.rows.get(late.sid)?.revoked ?? true).toBe(true)
     const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
     expect(await sessionRejected(m.tokens.get(lateTok)!, "u-alice", cutoffAt)).toBe(true)
     expect((await attempt(lateTok)).result).toBe("Invalid session")
   })
 
-  it("a lazily recorded row whose cutoff re-read fails is taken out again, so the token is judged by its issue time", async () => {
+  it("a lazily recorded row is never seen active before its cutoff check: a concurrent check of the same token is refused too", async () => {
+    // The database's cutoff is newer than the token; both requests read the user before it (stale: none).
+    const t = mint("u-alice", { iat: nowSec() - 120, row: false })
+    m.users.get("u-alice")!.sessionsCutoffAt = new Date(cutoffAfter(Date.now()))
+    let entered!: () => void
+    const reading = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.cutoffGate = { entered, release: new Promise<void>((r) => { release = r }) }
+    const first = sessionStatus(m.tokens.get(t.name)!, "u-alice", null)
+    await reading
+    // Mid-check, the cutoff not yet acted on: nothing in the ledger says this session is active.
+    expect(m.rows.get(t.sid!)?.revoked ?? true).toBe(true)
+    // Another request (another process: no shared cache) checks the same token now.
+    forgetSessionKeys([t.sid!])
+    const second = sessionStatus(m.tokens.get(t.name)!, "u-alice", null)
+    release()
+    expect(await first).toBe("rejected")
+    expect(await second).toBe("rejected")
+    expect(m.rows.get(t.sid!)?.revoked ?? true).toBe(true)
+  })
+
+  it("'sign out other sessions' landing between a lazy check's cutoff read and its insert still ends that token", async () => {
     const keep = mint("u-alice")
-    await revokeOtherSessions("u-alice", keep.sid!)
-    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt!
-    // A row-less token of the cutoff's own second: live, and recorded lazily by its first check.
-    const t = mint("u-alice", { iat: cutoffAt.getTime() / 1000, row: false })
+    const t = mint("u-alice", { row: false })
+    let entered!: () => void
+    const reading = new Promise<void>((r) => { entered = r })
+    let release!: () => void
+    m.cutoffGate = { entered, release: new Promise<void>((r) => { release = r }) }
+    const lazy = sessionStatus(m.tokens.get(t.name)!, "u-alice", null)
+    await reading // the cutoff (none yet) was read; the row is not written yet
+    const revoking = revokeOtherSessions("u-alice", keep.sid!)
+    release()
+    await lazy
+    await revoking
+    const cutoffAt = m.users.get("u-alice")!.sessionsCutoffAt
+    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", cutoffAt)).toBe("rejected")
+    expect((await attempt(t.name)).result).toBe("Invalid session")
+    expect(await sessionStatus(m.tokens.get(keep.name)!, "u-alice", cutoffAt)).toBe("live")
+  })
+
+  it("a lazy check whose cutoff read fails leaves no row behind and answers unknown, even when cleanup would fail too", async () => {
+    const t = mint("u-alice", { row: false })
     m.failCutoffReads = 1
-    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", cutoffAt)).toBe("unknown")
+    m.failDeletes = true
+    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", null)).toBe("unknown")
+    m.failDeletes = false
     expect(m.rows.has(t.sid!)).toBe(false)
-    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", cutoffAt)).toBe("live")
+    // The next check (the database back) records and lets it in.
+    expect(await sessionStatus(m.tokens.get(t.name)!, "u-alice", null)).toBe("live")
     expect(m.rows.get(t.sid!)?.revoked).toBe(false)
   })
 })

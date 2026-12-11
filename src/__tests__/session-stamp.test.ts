@@ -12,7 +12,26 @@ const m = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/prisma", () => {
+  const userSession = {
+    createMany: async ({ data }: { data: Array<{ token: string; createdAt: Date }> }) => {
+      m.rows.push(...data)
+      return { count: data.length }
+    },
+  }
   const prisma = {
+    // A transaction whose rows land only on commit (an error rolls them back).
+    $transaction: async <T,>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+      const staged: Array<{ token: string; createdAt: Date }> = []
+      const out = await fn({
+        $queryRaw: async () => {
+          if (m.failCutoffRead) throw new Error("connection terminated")
+          return [{ sessionsCutoffAt: null }]
+        },
+        userSession: { createMany: async ({ data }: { data: typeof staged }) => { staged.push(...data); return { count: data.length } } },
+      })
+      m.rows.push(...staged)
+      return out
+    },
     user: {
       findUnique: async ({ select }: { select: Record<string, boolean> }) => {
         if (select.sessionsCutoffAt && m.failCutoffRead) throw new Error("connection terminated")
@@ -20,10 +39,7 @@ vi.mock("@/lib/prisma", () => {
       },
     },
     userSession: {
-      createMany: async ({ data }: { data: Array<{ token: string; createdAt: Date }> }) => {
-        m.rows.push(...data)
-        return { count: data.length }
-      },
+      ...userSession,
       updateMany: async ({ where, data }: { where: { token: string }; data: { revoked: boolean } }) => {
         const hit = m.rows.filter((r) => r.token === where.token)
         for (const r of hit) r.revoked = data.revoked
@@ -88,7 +104,7 @@ describe("one issued-at value per session", () => {
 })
 
 describe("a session whose row cannot be checked against the cutoff is not issued", () => {
-  it("app login: the cutoff re-read fails after the insert -> 503, no token, row revoked", async () => {
+  it("app login: the cutoff check fails -> 503, no token, no row left", async () => {
     m.failCutoffRead = true
     const res = await appLogin(new NextRequest("http://x.test/api/auth/app-login", {
       method: "POST",
@@ -98,8 +114,7 @@ describe("a session whose row cannot be checked against the cutoff is not issued
     const body = await res.json()
     expect(body).toMatchObject({ ok: false, error: "SessionUnavailable" })
     expect(body.token).toBeUndefined()
-    expect(m.rows).toHaveLength(1)
-    expect(m.rows[0].revoked).toBe(true)
+    expect(m.rows.filter((r) => !r.revoked)).toHaveLength(0)
   })
 
   it("reissued cookie: the same failure throws and sets no cookie", async () => {

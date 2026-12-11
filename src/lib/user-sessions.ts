@@ -1,4 +1,5 @@
 import { decode } from "next-auth/jwt"
+import type { Prisma } from "@/generated/prisma/client"
 import prisma from "@/lib/prisma"
 import { getSessionCookieName } from "@/lib/session-cookie"
 import { createLogger } from "@/lib/logger"
@@ -117,12 +118,9 @@ export class SessionNotIssuedError extends Error {
  *
  * "Sign out other sessions" may land between the moment this session's `sit` was chosen and this write
  * (the login route still had work to do): its row list was read before this row existed, so this row
- * would escape it, and every check trusts an active row. So the cutoff is read again after the insert,
- * and a session issued before it is not issued. revokeOtherSessions stamps the cutoff before it lists the
- * rows, so one of the two always sees the other: either its list found this row, or this read finds its
- * cutoff. If the insert or that read fails, the row may be stored as active without having been checked:
- * it is marked revoked (best effort) and the session is not issued either, so no token of an unchecked
- * row is ever out.
+ * would escape it, and every check trusts an active row. So the row is written only together with a
+ * check of the current cutoff (insertSessionUnlessCutOff), and a session issued before it is not issued.
+ * A database error rolls that back: no row, and the session is not issued either.
  */
 export async function recordUserSession(input: {
   userId: string
@@ -134,42 +132,49 @@ export async function recordUserSession(input: {
 }): Promise<void> {
   const now = Date.now()
   const seq = invalidations
-  let cutoff: Date | null
+  let inserted: boolean
   try {
-    await prisma.userSession.createMany({
-      data: [{
-        userId: input.userId,
-        token: input.sid,
-        ...requestOrigin(input.headers),
-        // The token's own issue time, so the ledger and the token agree on every cutoff.
-        createdAt: new Date(input.sit * 1000),
-        expiresAt: input.expiresAt ?? new Date(now + FALLBACK_LIFETIME_MS),
-      }],
-      skipDuplicates: true,
+    inserted = await insertSessionUnlessCutOff(input.userId, input.sit * 1000, {
+      userId: input.userId,
+      token: input.sid,
+      ...requestOrigin(input.headers),
+      // The token's own issue time, so the ledger and the token agree on every cutoff.
+      createdAt: new Date(input.sit * 1000),
+      expiresAt: input.expiresAt ?? new Date(now + FALLBACK_LIFETIME_MS),
     })
-    const user = await prisma.user.findUnique({ where: { id: input.userId }, select: { sessionsCutoffAt: true } })
-    if (!user) throw new Error("user not found")
-    cutoff = user.sessionsCutoffAt
   } catch (e) {
     log.error("record session failed", { userId: input.userId, error: String(e) })
-    await abandonSession(input.userId, input.sid)
     throw new SessionNotIssuedError("the session could not be recorded")
   }
-  if (cutoff && input.sit * 1000 < cutoff.getTime()) {
-    await abandonSession(input.userId, input.sid)
-    throw new SessionNotIssuedError("the session was signed out before it was recorded")
-  }
+  if (!inserted) throw new SessionNotIssuedError("the session was signed out before it was recorded")
   // A sign-out heard while this ran may postdate the read above: leave the answer to the next check.
   if (seq === invalidations) remember(input.sid, { revoked: false, checkedAt: now, touchedAt: now, userId: input.userId })
 }
 
-/** A session that is not being issued: refused in this process, and its row (if written) off the list. */
-async function abandonSession(userId: string, sid: string): Promise<void> {
-  const now = Date.now()
-  remember(sid, { revoked: true, checkedAt: now, touchedAt: now, userId })
-  await prisma.userSession
-    .updateMany({ where: { token: sid, userId }, data: { revoked: true } })
-    .catch((e) => log.error("abandon session failed", { userId, error: String(e) }))
+/**
+ * Write a session's ledger row only if the session was issued at or after the user's current
+ * "sign out other sessions" cutoff, atomically with respect to that sign-out: one transaction that holds
+ * the user's row locked (FOR SHARE) while it reads the cutoff and inserts. revokeOtherSessions UPDATEs that
+ * row (a conflicting lock) before it lists the rows to revoke, so the two serialize: either this reads
+ * its new cutoff, or its update waits for this commit and its row list then contains this row. No other
+ * reader ever sees the row before the check: it is visible only once committed. False = issued before
+ * the cutoff, nothing written. Throws on a database error (or no such user), rolled back, nothing written.
+ * `issuedMs` null (a token with neither `sit` nor `iat`) is never cut off.
+ */
+async function insertSessionUnlessCutOff(
+  userId: string,
+  issuedMs: number | null,
+  data: Prisma.UserSessionCreateManyInput,
+): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const users = await tx.$queryRaw<Array<{ sessionsCutoffAt: Date | null }>>`
+      SELECT "sessionsCutoffAt" FROM "User" WHERE "id" = ${userId} FOR SHARE`
+    if (users.length === 0) throw new Error("user not found")
+    const cutoff = users[0].sessionsCutoffAt
+    if (cutoff && issuedMs !== null && issuedMs < cutoff.getTime()) return false
+    await tx.userSession.createMany({ data: [data], skipDuplicates: true })
+    return true
+  })
 }
 
 /**
@@ -230,36 +235,19 @@ async function checkSession(
           revoked = true
         } else {
           const expMs = typeof token.exp === "number" ? token.exp * 1000 : now + FALLBACK_LIFETIME_MS
-          await prisma.userSession.createMany({
-            data: [{
-              userId,
-              token: key,
-              ...requestOrigin(headers),
-              createdAt: new Date(iatMs ?? now),
-              lastActiveAt: new Date(now),
-              expiresAt: new Date(expMs),
-            }],
-            skipDuplicates: true,
+          // The cutoff the caller read may be older than the database's: the row is written only after the
+          // current cutoff is checked, in one transaction (insertSessionUnlessCutOff). A database error rolls
+          // it back and answers "unknown" below; nothing is left behind.
+          const inserted = await insertSessionUnlessCutOff(userId, iatMs, {
+            userId,
+            token: key,
+            ...requestOrigin(headers),
+            createdAt: new Date(iatMs ?? now),
+            lastActiveAt: new Date(now),
+            expiresAt: new Date(expMs),
           })
-          touchedAt = now
-          // "Sign out other sessions" may have run between the cutoff read above and this row's insert:
-          // it stamps the cutoff first and then revokes the rows it finds (revokeOtherSessions), so either
-          // it found this row, or the cutoff is visible now. Read it again and end this one if so.
-          if (iatMs !== null) {
-            let fresh: { sessionsCutoffAt: Date | null } | null
-            try {
-              fresh = await prisma.user.findUnique({ where: { id: userId }, select: { sessionsCutoffAt: true } })
-            } catch (e) {
-              // Not checked against the cutoff: take the row out again, so it is never trusted unchecked;
-              // the next check judges this token by its issue time again. This one answers "unknown".
-              await prisma.userSession.deleteMany({ where: { token: key, userId, revoked: false } }).catch(() => null)
-              throw e
-            }
-            if (fresh?.sessionsCutoffAt && iatMs < fresh.sessionsCutoffAt.getTime()) {
-              revoked = true
-              await prisma.userSession.updateMany({ where: { token: key, userId }, data: { revoked: true } })
-            }
-          }
+          if (inserted) touchedAt = now
+          else revoked = true
         }
       }
       entry = { revoked, checkedAt: now, touchedAt, userId }
@@ -409,8 +397,9 @@ export function cutoffAfter(ms: number): number {
  * left alone. Waits for the cutoff (under a second) so every row issued before it is already written.
  */
 export async function revokeOtherSessions(userId: string, keepKey: string | null): Promise<number> {
-  // Cutoff first, rows second: a row created concurrently is either found here or, when its creator
-  // reads the cutoff again after inserting (sessionStatus), refused there.
+  // Cutoff first, rows second. This UPDATE waits for a session insert in flight for this user (it holds
+  // the user's row FOR SHARE: insertSessionUnlessCutOff) and blocks new ones until it commits: a row
+  // inserted concurrently is either found by the list below, or refused by its insert's cutoff check.
   const cutoff = new Date(cutoffAfter(Date.now()))
   await prisma.user.update({ where: { id: userId }, data: { sessionsCutoffAt: cutoff } })
   const wait = cutoff.getTime() - Date.now()
