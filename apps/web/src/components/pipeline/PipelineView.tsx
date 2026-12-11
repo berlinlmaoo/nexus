@@ -426,7 +426,7 @@ export function PipelineView({
                 aria-disabled={exporting || exportWaits}
                 aria-label={t("Download Excel")}
                 title={t("Download Excel")}
-                className={cn(control, "order-5 inline-flex w-11 shrink-0 items-center justify-center gap-1.5 font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:w-11 xl:w-auto xl:px-3")}
+                className={cn(control, "order-5 inline-flex w-11 shrink-0 items-center justify-center gap-1.5 font-medium cursor-pointer hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:w-11 xl:w-auto xl:px-3")}
               >
                 {exporting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Download aria-hidden className="h-4 w-4" />}
                 <span className="hidden xl:inline">{exporting ? t("Preparing…") : "Excel"}</span>
