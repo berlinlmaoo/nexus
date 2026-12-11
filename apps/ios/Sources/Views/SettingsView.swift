@@ -244,7 +244,7 @@ struct SettingsView: View {
                            subtitle: T("Members appear here once you are in a workspace. Ask a board member or manager to add you."), compact: true)
             }
         case .notifications:
-            AutomationNotificationsCard()
+            NotificationPreferencesCard()
         case .security:
             SecurityCard()
             PasskeyCard()
